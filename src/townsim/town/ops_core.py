@@ -18,7 +18,7 @@ import re
 from typing import Any, Callable
 
 from townsim.town import jobs, names, obligations
-from townsim.town.acts import (LONGEST_NAME, SAVINGS_WORDS, Act, OpSpec, account_names, account_of, accounts_of,
+from townsim.town.acts import (CHARS_A_WORD, LONGEST_NAME, LONGEST_WORD, SAVINGS_WORDS, Act, OpSpec, account_names, account_of, accounts_of,
                                clean_text, controls, cut, dollars, fits, from_account, has_savings, is_instance, knows,
                                name_of_who, not_a_person,
                                not_money, register, resolve, savings_of, shown, state_limits, to_cents)
@@ -90,10 +90,16 @@ def note_too_long(store: Store, text: str, words: int, what: str = "the note", o
     """Why a note is refused for its length: with lane B its limit and its count."""
     if not _lane_b(store):
         return old
-    n = len((text or "").split())
-    if what.endswith("s"):
-        return f"{what} are at most {words} words; these are {n}."
-    return f"{what} is at most {words} words; this one is {n}."
+    found = (text or "").split()
+    n, are, these = len(found), ("are" if what.endswith("s") else "is"), ("these are" if what.endswith("s") else "this one is")
+    if n > words:
+        return f"{what} {are} at most {words} words; {these} {n}."
+    if len(text or "") > CHARS_A_WORD * words:       # the limit it was refused on, in its unit (wave 4, A8)
+        return f"{what} {are} at most {CHARS_A_WORD * words:,} characters; {these} {len(text):,}."
+    long = next((w for w in found if len(w) > LONGEST_WORD), "")
+    if not long:
+        return f"{what} {are} at most {words} words; {these} {n}."
+    return f"no word in {what} may be longer than {LONGEST_WORD} characters; '{long[:20]}…' is {len(long)}."
 
 
 def own_household(store: Store, who: str, old: str = "that is your own household.") -> str:
@@ -919,6 +925,12 @@ def _request_to(store: Store, act: Act) -> tuple[str | None, str]:
     asker."""
     to = act.args.get("to")
     who = _resolve(store, to, act.actor)
+    signed = desk_signed(store, to) if who is None and _lane_b(store) else None
+    if signed is not None:                  # a desk's signer, by name: whom they write for (wave 4, A8)
+        org = store.get("orgs", signed)
+        if org.outside:
+            return None, f"{' '.join(str(to).split())} writes the letters of {org.name}. " + _outside(store, act, org)
+        who = signed
     if who is None:
         return None, f"no one you know is called '{shown(to)}'. Names are written in full, as they appear in your records."
     if store.has("orgs", who):

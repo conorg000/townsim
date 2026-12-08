@@ -640,7 +640,7 @@ OWED_LEAST = 2                     # and when it gives way last of all
 BOOK_LINES = 12
 GOING_OUT = 10
 COMING_IN = 6
-from townsim.town.statement import (MEMO_CHARS, MEMO_WORDS, Counted, cut_words, label, lowest_line, memo,  # noqa: E402,F401
+from townsim.town.statement import (MEMO_CHARS, MEMO_WORDS, Counted, cut_words, earlier_text, label, lowest_line, memo,  # noqa: E402,F401
                                     other_and_memo, savings_line)
 _OWED_KINDS = ("loan", "agreement", "standing")
 
@@ -928,7 +928,7 @@ def statement_rows(store: Store, st, out_most: int = GOING_OUT, in_most: int = C
     and at most ten payments going out and six coming in."""
     rows = [f"Balance: {money(st.balance)}", *savings_line(store, st.account), f"In and out since {date_text(st.since)}:"]
     if st.earlier and st.lines:
-        rows.append(Counted(f"  ({st.earlier} earlier lines not shown)"))
+        rows.append(Counted(f"  ({earlier_text(store, st.earlier)})"))
     elif st.earlier:                                  # a count with nothing beneath it would say nothing
         week = max(st.since, st.day - 6)
         rows += [Counted(f"  ({st.earlier} lines before {date_text(week)} not shown)"), "  nothing since"]

@@ -265,10 +265,16 @@ def savings_line(store: Store, account: str) -> list[str]:
     return [f"Savings: {money(store.balance(savings))}"] if store.ledger.has(savings) else []
 
 
+def earlier_text(store: Store, n: int) -> str:
+    """`<n> earlier lines not shown`; with lane B, one is a line (wave 4, A8)."""
+    from townsim.town import lane_b
+    return f"{n} earlier line{'' if n == 1 and lane_b.installed(store) else 's'} not shown"
+
+
 def statement_text(store: Store, st: Statement, reader: str = "") -> str:
     rows = [f"Balance: {money(st.balance)}", *savings_line(store, st.account), f"In and out since {date_text(st.since)}:"]
     if st.earlier:
-        rows.append(f"  ({st.earlier} earlier lines not shown)")
+        rows.append(f"  ({earlier_text(store, st.earlier)})")
     rows += line_rows(store, st.lines, reader)
     if not st.lines and not st.earlier:
         rows.append("  nothing")
@@ -324,7 +330,7 @@ def bank_text(store: Store, st: Statement, reader: str = "") -> str:
     payments and agreements with their next dates; nothing it works out ahead."""
     rows = [f"Balance: {money(st.balance)}", *savings_line(store, st.account), f"In and out since {date_text(st.since)}:"]
     if st.earlier:
-        rows.append(f"  ({st.earlier} earlier lines not shown)")
+        rows.append(f"  ({earlier_text(store, st.earlier)})")
     rows += line_rows(store, st.lines, reader)
     if not st.lines and not st.earlier:
         rows.append("  nothing")

@@ -319,3 +319,117 @@ def test_a6_a_standing_order_for_what_the_bank_already_takes_is_refused():
     assert not out.ok
     assert "ob52" in out.msg and "already" in out.msg, out.msg
     assert _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=15, day="Monday", weeks=0, note="extra").ok
+
+
+# --- A7: the lender answers its letters from its records ------------------------------------------------------------
+
+BANK = "Farrington Savings Bank"
+
+
+def test_a7_a_letter_to_the_bank_is_answered_by_its_desk_from_the_loan_records():
+    """u3d: Jason Nolan asked Farrington for the roof loan's figures; 14 letters reached Angela Coleman, unanswered.
+    The roof loan (ob29): $62.00 a week since 287 days before the opening, the last on day 434."""
+    from townsim.town import desks
+    seen = []
+
+    def desk(key, messages):
+        import json
+        seen.append(messages[-1]["content"])
+        return json.dumps({"email": "Your roof loan figures are below.", "action": None})
+    from townsim.town import loop
+    s = opened(3)
+    loop.routine(s)                                                         # day 0's payment taken
+    out = _do(s, "p8", "message", to=BANK, text="What is left to pay on the roof loan, and when does it end?")
+    assert out.ok, out.msg
+    letter = s.all("messages")[-1]
+    assert letter.to == "org9" and letter.org == "org9", letter               # the bank's desk, not Angela
+    from townsim.town.replies import Keys, ScriptedReplier
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(desk), Keys("t"))
+    assert seen, "the bank's desk was not asked"
+    records = seen[0]
+    assert "loan for the roof (ob29)" in records and "$62.00 a week" in records, records
+    assert "Payments made: 42 ($2,604.00)" in records, records             # 41 before the opening, and day 0
+    assert "Payments left: 62 ($3,844.00), the last on " in records, records
+    reply = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p8"]
+    assert reply and reply[-1].text.startswith("Your roof loan figures are below."), reply
+
+
+def test_a7_a_writer_with_no_loan_gets_a_scripted_line_and_no_model_call():
+    from townsim.town import desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    calls = []
+    s = opened(3)
+    assert _do(s, "p10", "message", to=BANK, text="What do I owe you?").ok
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(lambda k, m: calls.append(k) or "{}"), Keys("t"))
+    assert not [k for k in calls if k.actor == "desk-org9"]
+    reply = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p10"]
+    assert reply and "no loan" in reply[-1].text, reply
+
+
+def test_a7_the_bank_page_says_who_answers_letters_and_who_decides_requests():
+    from townsim.town import product
+    s = opened(3)
+    text = product._business_page(s, s.get("orgs", "org9"))
+    assert "Letters to the bank reach Angela Coleman" not in text, text
+    assert "requests to it reach Angela Coleman" in text, text
+
+
+# --- A8: small ---------------------------------------------------------------------------------------------------
+
+def test_a8_a_length_refusal_states_the_limit_it_enforces():
+    """u3d: "at most 150 words; these are 95" — refused on its characters, not its words."""
+    s = opened(3)
+    text = " ".join(["abcdefghijklmnopqrst"] * 95)               # 95 words, 1,994 characters: over 8 a word
+    out = _do(s, "p7", "write_notes", text=text)
+    assert not out.ok
+    assert "95" not in out.msg.split(";")[-1] or "characters" in out.msg, out.msg
+    assert "at most 1,200 characters" in out.msg and "1,994" in out.msg, out.msg
+
+
+def test_a8_a_request_to_a_desks_signer_is_told_whom_they_write_for():
+    """u3d, Tara Meyer, Mon 9 Mar: "no one you know is called 'Heather Thornton'", the investor's signer."""
+    from townsim.town import desks
+    s = opened(3)
+    d = desks.desk_of(s, "org3")
+    out = _do(s, "p10", "request", to=d.signer, text="Please confirm the figures.", amount=0)
+    assert not out.ok and "no one you know is called" not in out.msg, out.msg
+    assert d.signer in out.msg and "Ravel Springs Ventures" in out.msg, out.msg
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 7])
+def test_a8_no_more_than_two_organisations_share_a_place_in_their_names(seed):
+    from townsim.town import names
+    s = opened(seed)
+    for place in names.PLACES:
+        held = [o.name for o in s.all("orgs") if o.outside and place in o.name]
+        assert len(held) <= 2, (place, held)
+
+
+def test_a8_a_billers_reply_about_a_business_bill_goes_to_the_business_mail():
+    """u3d: Elk Bend Water's reply about the shop's bill W-341803 went to Lisa Nolan's own mail, which the Nolan
+    household's assistant reads; it told the household the shop's bill was still owed."""
+    from townsim.town import bills, desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    s = opened(3)
+    bg = s.get("billings", "bg33")                                      # the shop's water
+    b = bills.issue(s, bg, 0, 6409, "water and sewerage at the shop", "routine:test")
+    water = s.get("orgs", bg.biller).name
+    assert _do(s, "p7", "message", to=water, text=f"Please confirm bill {b.ref}.").ok
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(_Desk("Bill confirmed.")), Keys("t"))
+    reply = [m for m in s.all("messages") if m.sender == bg.biller and m.to == "p7"][-1]
+    assert reply.org == "org12", reply
+
+
+def test_a8_one_earlier_line_is_one_line():
+    from townsim.town import statement
+    s = opened(3)
+    st = statement.statement(s, "h3")
+    st = st._replace(earlier=1) if hasattr(st, "_replace") else st
+    if not hasattr(st, "_replace"):
+        import dataclasses
+        st = dataclasses.replace(st, earlier=1)
+    text = statement.statement_text(s, st)
+    assert "(1 earlier line not shown)" in text, text

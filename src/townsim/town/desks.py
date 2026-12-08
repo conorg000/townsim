@@ -1173,12 +1173,12 @@ def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     if d.kind == "investor":                            # what the investment's books show, on every reply
         from townsim.town import investment
         email = before_sign_off(email, investment.payments_sentence(store), d.signer)
-    _send(store, d, item.sender, email, cause, org=_reply_org(store, d, item.sender))
+    _send(store, d, item.sender, email, cause, org=_reply_org(store, d, item.sender, item.text))
     store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, item.id, store.day,
                                     raw[:REPLY_CHARS] if isinstance(raw, str) else "", asked, result), cause)
 
 
-def _reply_org(store: Store, d, writer: str) -> str:
+def _reply_org(store: Store, d, writer: str, text: str = "") -> str:
     """The business whose mailbox a desk's reply to a person belongs in, or "" for the person's own (wave 2, A2): the
     investor deals with the firm, so its reply to the firm's owner is the firm's mail; a supplier's reply to a shop's
     owner is the shop's."""
@@ -1193,6 +1193,11 @@ def _reply_org(store: Store, d, writer: str) -> str:
     from townsim.town import bills
     if bills.installed(store) and bills.is_biller(store, d.org):     # a business's account with a biller (wave 2, B)
         accounts = _writer_accounts(store, writer)
+        named = {bills._billing_of(store, b).account for b in store.all("bills") if b.ref in text} | {
+            bg.account for bg in store.all("billings") if bg.number in text}
+        named &= set(accounts[1:])
+        if len(named) == 1:             # a letter about a business's bill is the business's mail (wave 4, A8)
+            return named.pop()
         billed = {bg.account for bg in store.all("billings") if bg.biller == d.org or bg.other == d.org}
         if accounts and accounts[0] not in billed:
             return next((a for a in accounts[1:] if a in billed), "")

@@ -291,6 +291,24 @@ def _signers(store: Store, n: int) -> list[str]:
     return [f"{a} {b}" for a, b in zip(rng.sample(firsts, n), rng.sample(surnames, n))]
 
 
+PLACE_SHARED = 2                    # no more than two organisations' names share a place (wave 4, A8)
+
+
+def _places(store: Store, area: str, town: str) -> tuple[str, str, str]:
+    """The places the county treasurer and the water company, the mutual insurer, and the vet are named for: the
+    region's area and the market town where fewer than `PLACE_SHARED` names hold them already (the trade services and
+    the regional office hold the area, the market and the dentist the market town), else places beyond the town no
+    name holds yet, drawn on their own stream (wave 4, A8; u3d had five "Elk Bend" names)."""
+    def held(place: str) -> int:
+        return sum(1 for o in store.all("orgs") if place and place in o.name)
+    free = [p for p in names.PLACES if p != store.place and not held(p) and p not in (area, town)]
+    drawn = _rng(store, "places").sample(free, 2) if len(free) >= 2 else [area, area]
+    county = area if held(area) == 0 else drawn[0]          # the water company and the treasurer share it
+    mutual = drawn[1]
+    vet = town if held(town) + 1 < PLACE_SHARED else mutual  # the dentist takes the market town's second place
+    return county, mutual, vet
+
+
 def _make_billers(store: Store, cause: str) -> dict[str, str]:
     """The billers beyond the place, by role, and a desk for each new one."""
     from townsim.town import desks, lane_b
@@ -299,13 +317,14 @@ def _make_billers(store: Store, cause: str) -> dict[str, str]:
     used = {o.name.split()[0] for o in store.all("orgs")}
     words = [w for w in names.ENERGY_WORDS if w not in used]
     phone_word, ins_word = rng.sample(words, 2)
-    made = {"water": _org(store, f"{area} Water", "water", cause),
-            "county": _org(store, f"{area} County Treasurer", "county", cause),
+    county, mutual, vet = _places(store, area, town)
+    made = {"water": _org(store, f"{county} Water", "water", cause),
+            "county": _org(store, f"{county} County Treasurer", "county", cause),
             "phone": _org(store, f"{phone_word} Telephone", "phone", cause),
-            "insurer": _org(store, f"{area} Mutual Insurance", "insurer", cause),
+            "insurer": _org(store, f"{mutual} Mutual Insurance", "insurer", cause),
             "insurer2": _org(store, f"{ins_word} Insurance", "insurer", cause),
             "dentist": _org(store, f"{town} Dental Practice", "dentist", cause),
-            "vet": _org(store, f"{town} Veterinary Clinic", "vet", cause)}
+            "vet": _org(store, f"{vet} Veterinary Clinic", "vet", cause)}
     trades = next((o.id for o in store.all("orgs") if o.kind == lane_b.KIND and o.outside), "")
     made["trades"] = trades
     new = [k for k in made if k != "trades"]
