@@ -73,7 +73,7 @@ def test_the_firm_knows_its_clients_and_is_paid_by_them():
     whit = next(x for x in lines if "(sub3)" in x)
     assert whit.startswith("  The Whitaker household at 35 Oak Street (sub3): subscribed by Jessica Whitaker on Monday "
                            "9 March; Household plan, $24.00 every 4 weeks; trial ended Sunday 5 April; fees received "
-                           "$24.00; next fee $24.00 on Monday 4 May; ")
+                           "$24.00 ($24.00 on Monday 6 April); next fee $24.00 on Monday 4 May; ")   # dated (wave 4, A4)
     CLIENTS.extend(lines[1:4])
     # money asked of a client is the firm's
     out = _act(s, "p11", "request", to="Jessica Whitaker", text="The fee for April.", amount=24)
@@ -186,7 +186,7 @@ def test_no_one_is_sent_to_a_phone_or_a_post_box():
     desks.answer_day(s, ScriptedReplier(lambda k, m: json.dumps(act)), Keys("t2"))
     assert s.balance(h) == before + 3100 and not desks.doubled(s, energy, "p1")
     note = [m for m in s.all("messages") if m.sender == energy.org][-1].text
-    assert note.endswith("Account note: the next bill is credited with $31.00, a payment taken twice on "
+    assert note.endswith("\n\nYour next bill is credited with $31.00, for the payment taken twice on "    # wave 4, A5
                          f"{__import__('townsim.town.clock', fromlist=['x']).date_year(day)}.")
     ENERGY.extend([desks.ROLES["energy"][1].format(org="Carrowmere Energy", place=s.place), desks.ROLES["energy"][2]])
     added = [desks.system_text(s, kinds[k]) for k in ("energy", "office", "trades", "employer")]

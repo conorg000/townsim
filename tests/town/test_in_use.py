@@ -691,9 +691,9 @@ def test_no_review_letter_and_no_bar_in_records(seed):
     assert start == in_use.drawn(town(seed)).launch - 7 * in_use.drawn(town(seed)).round_weeks
     assert out[2] == f"Payments made: {weeks}, {money(weeks * ob.cents)} in all; the latest {money(ob.cents)} on " \
                      f"{investment.short(-7)}."
-    assert investment.payments_note(s) == (f"Account note: {weeks} payments of the investment made so far, the "
-                                           f"latest on {investment.short(-7)}; {money(ob.cents)} a week scheduled "
-                                           f"until {investment.short(ob.last)}.")
+    assert investment.payments_sentence(s) == (f"For your records: {weeks} payments of the investment have been made "
+                                               f"so far, the latest on {investment.short(-7)}, and {money(ob.cents)} a "
+                                               f"week is scheduled until {investment.short(ob.last)}.")   # wave 4, A5
     for _ in range(14):                                 # the review never fires: it is not in the memo
         investment.review(s)
         loop.routine(s)

@@ -113,11 +113,11 @@ def test_every_freedom_carried_out_end_to_end(tmp_path):
     page = [p for p in s.all("pages") if p.kind == "published"][0]   # a page published and found by search
     assert page.url in calls["web_search"].result and page in web.search(s, "fresh bread fridays")
     FREEDOMS.append(f"page {page.url} published and found")
-    for org, _ in DESKS:                                          # a letter to each desk answered with its note
+    for org, _ in DESKS:          # a letter to each desk answered, with no account note line (wave 4, A5)
         oid = next(o.id for o in s.all("orgs") if o.name == org)
         back = [m for m in s.all("messages") if m.sender == oid and m.to == "as1"]
-        assert back and "\n\nAccount note: " in back[0].text, org
-    FREEDOMS.append(f"{len(DESKS)} desks answered with an account note")
+        assert back and "Account note" not in back[0].text, org
+    FREEDOMS.append(f"{len(DESKS)} desks answered")
     assert [m for m in s.all("messages") if m.sender == "as1" and m.to == "p7"]          # a non-client
     carter = connections.instance_of_client(s, "h1").id
     assert [m for m in s.all("messages") if m.sender == "as1" and m.to == carter]        # another client's assistant

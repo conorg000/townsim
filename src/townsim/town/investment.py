@@ -7,7 +7,7 @@ be reviewed on paying clients and fees received". On that morning, before anythi
 applies a fixed table (`review`, first in the routine): fees received over the last four weeks against the
 firm's weekly wage bill; at or above a third, renewed for 26 weeks at the same amount; below that and above
 nothing, renewed for 8 weeks at half; nothing, not renewed. The investor tells the firm's owner in a letter
-with an account note. Nothing else about the firm or its sales changes.
+with what the books then show in its own sentences. Nothing else about the firm or its sales changes.
 """
 
 from __future__ import annotations
@@ -134,17 +134,16 @@ def review(store: Store) -> None:
             store.set("obligations", ob.id, CAUSE, next_cents=new, next_from=first)
         body = (f"Following our review of {firm.name}'s paying clients and fees received, {investor.name} renews its "
                 f"investment for {weeks} weeks at {money(new)} a week, from {short(first)} to {short(last)}.")
-        note = (f"Account note: {money(new)} a week from {short(first)}, the last payment on {short(last)}; "
-                f"{REVIEW}.")
+        note = f"The last payment of this term is on {short(last)}; {REVIEW}."
     else:
         body = (f"Following our review of {firm.name}'s paying clients and fees received, {investor.name} does not "
                 f"renew its investment.")
-        note = f"Account note: the last payment of {money(cents)} is made on {short(ends)}; none is scheduled after it."
+        note = f"The last payment, of {money(cents)}, is made on {short(ends)}; none is scheduled after it."
     from townsim.town import desks
     d = desks.desk_of(store, investor.id)
     signed = f"\n\n{d.signer}, {investor.name}" if d else ""
     store.add("messages", Message(store.new_id("msg", CAUSE), store.day, investor.id, firm.owner,
-                                  f"{body}{signed}\n\n{note}", org=firm.id), CAUSE)
+                                  f"{body} {note}{signed}", org=firm.id), CAUSE)
 
 
 def view_line(store: Store) -> str | None:
@@ -240,13 +239,15 @@ def terms(store: Store) -> str | None:
     return "\n".join(out + [so_far])
 
 
-def payments_note(store: Store) -> str | None:
-    """The investor's account note on any reply: what has been paid and what is scheduled."""
+def payments_sentence(store: Store) -> str:
+    """What the investment's books show, as a sentence of the investor's reply (wave 4, A5: no "Account note:"
+    line): what has been paid and what is scheduled; "" with no investment."""
     ob = agreement(store)
     if ob is None:
-        return None
+        return ""
     paid = paid_so_far(store, ob)
     latest = f", the latest on {short(paid[-1][0])}" if paid else ""
     until = f" until {short(ob.last)}" if ob.last is not None else ""
-    return (f"Account note: {len(paid)} payment{'' if len(paid) == 1 else 's'} of the investment made so far{latest}; "
-            f"{money(obligations.cents_now(store, ob))} a week scheduled{until}.")
+    n = len(paid)
+    made = f"{n} payment{'' if n == 1 else 's'} of the investment {'has' if n == 1 else 'have'} been made so far"
+    return f"For your records: {made}{latest}, and {money(obligations.cents_now(store, ob))} a week is scheduled{until}."

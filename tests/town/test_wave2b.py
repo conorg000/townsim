@@ -185,7 +185,7 @@ def test_a_bill_paid_twice_is_credited_to_the_next_bill_and_refunded_on_request(
     assert s.balance("h1") == before + held and bg.credit == 0
     reply = s.all("messages")[-1]
     assert (reply.sender, reply.to) == (bg.biller, who)
-    assert reply.text.endswith(f"Account note: the credit of {money(held)} has been refunded to the account.")
+    assert reply.text.endswith(f"We have refunded the credit of {money(held)} to your account today.")   # wave 4, A5
 
 
 # --- an assistant pays with its existing tool, within its connection --------------------------------------------------
@@ -244,7 +244,7 @@ def test_the_renewal_states_the_rise_and_a_cheaper_quote_is_found_and_taken_by_l
     assert money(quote) in records and bg.number not in records          # it knows nothing of the policy (I2)
     result = desks.apply(s, desk, holder, {"action": "take_cover"}, "desk:test:switch")
     assert result.startswith("applied:"), result
-    note = desks.account_note(s, result, True)
+    note = desks.done_sentence(s, result)                                   # wave 4, A5
     assert date_text(bg.renews) in note or "starts on" in note
     _until(s, lambda: s.day >= bg.renews)
     assert bg.status == "ended" and notice.status == "cancelled"

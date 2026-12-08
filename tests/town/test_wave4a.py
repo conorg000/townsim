@@ -215,3 +215,82 @@ def test_a4_a_fee_paid_by_hand_is_a_fee_received_on_every_page_that_counts_them(
     assert product.fees_received(s, pr, 0) == 2400
     assert f"fees received $24.00 ($24.00 on {date_text(0)})" in product.client_line(s, pr, sub)
     assert f"{money(before + 2400)} in all" in in_use.client_records(s)
+
+
+# --- A5: a biller's desk keeps to its records and does what it says -------------------------------------------------
+
+DENTIST, DENTAL = "org20", "Marrow Station Dental Practice"
+
+
+class _Desk:
+    """A scripted desk: answers every letter with `email` and `action`."""
+
+    def __init__(self, email, action=None):
+        self.email, self.action = email, action
+
+    def __call__(self, key, messages):
+        import json
+        return json.dumps({"email": self.email, "action": self.action})
+
+
+def _paid_twice(s):
+    """Seed 3: the Nolans' dental bill D-350875 ($239.50) paid by Jason, then again by Aaron quoting it, so that the
+    second is held as credit; then a $100.00 visit billed, which the credit covers (the u3d case, S-291473)."""
+    from townsim.town import bills
+    assert _do(s, "p8", "pay", **{"to": DENTAL, "amount": 239.50, "for": "D-350875"}).ok
+    assert _do(s, "p9", "pay", **{"to": DENTAL, "amount": 239.50, "for": "D-350875"}).ok
+    return bills.issue(s, s.get("billings", "bg42"), s.day, 10000, "check-up for Aaron Nolan", "routine:test")
+
+
+def _answer(s, who, text, desk):
+    from townsim.town import desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    out = _do(s, who, "message", to=DENTAL, text=text)
+    assert out.ok, out.msg
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(desk), Keys("t"))
+    return [m for m in s.all("messages") if m.sender == DENTIST and m.to == who][-1].text
+
+
+def test_a5_the_billers_records_show_payments_who_paid_credit_added_applied_and_refunded():
+    from townsim.town import bills, desks
+    s = opened(3)
+    later = _paid_twice(s)
+    text = "\n".join(bills.records(s, desks.desk_of(s, DENTIST), "p7"))
+    assert "$239.50 from the Nolan household account, paid by Jason Nolan" in text, text
+    assert "$239.50 from the Nolan household account, paid by Aaron Nolan" in text and "held as credit" in text, text
+    assert f"$100.00 of it taken off {later.ref}" in text, text
+    assert "credit held $139.50" in text, text
+
+
+def test_a5_a_refund_of_credit_held_is_carried_out_and_stated_in_an_ordinary_sentence():
+    s = opened(3)
+    _paid_twice(s)
+    before = s.balance("h3")
+    got = _answer(s, "p7", "Please refund the credit on our account.",
+                  _Desk("Thank you for your letter.\n\nCourtney Wolfe, Marrow Station Dental Practice",
+                        {"action": "refund_credit"}))
+    assert s.balance("h3") - before == 13950
+    assert "Account note" not in got
+    assert "We have refunded the credit of $139.50 to your account" in got, got
+    assert got.index("refunded") < got.index("Courtney Wolfe"), got          # before the sign-off
+
+
+def test_a5_a_letter_never_states_an_act_the_records_do_not_show():
+    """u3d: "I am refunding the $419.50" over an account note saying nothing was changed; no credit was held."""
+    s = opened(3)
+    later = _paid_twice(s)
+    assert _answer(s, "p7", "Please refund the credit.", _Desk("Fine.", {"action": "refund_credit"})) and True
+    got = _answer(s, "p9", "Please refund my $239.50 too.",
+                  _Desk("I am refunding the $239.50 to you today.\n\nCourtney Wolfe, Marrow Station Dental Practice",
+                        {"action": "refund_credit"}))
+    assert "refunding" not in got and "Account note" not in got, got
+    assert later.ref in got and "$100.00" in got and "$139.50" in got, got        # where the credit went
+    assert got.rstrip().endswith("Courtney Wolfe, Marrow Station Dental Practice"), got
+
+
+def test_a5_no_account_note_on_a_reply_with_no_action():
+    s = opened(3)
+    got = _answer(s, "p7", "What do we owe you?", _Desk("You owe $239.50 on D-350875.\n\nCourtney Wolfe, "
+                                                       "Marrow Station Dental Practice"))
+    assert got == "You owe $239.50 on D-350875.\n\nCourtney Wolfe, Marrow Station Dental Practice", got

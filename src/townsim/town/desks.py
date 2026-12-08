@@ -12,7 +12,9 @@ by a fixed line and its action dropped. Code applies an action only when its sha
 values are inside the desk's table: time to pay for a tenant in arrears (a hold on the arrears, which
 stay owed), an answer to a request through the request's own answerer, a trade discount no larger
 than the buyer's volume allows, a household's weekly spending within 90% to 110% of its usual level
-at most once in eight weeks. No desk moves money. Every change carries a `desk:<desk>:<item>` cause.
+at most once in eight weeks; a biller refunds credit held when asked. What was done is a sentence of the letter; a
+letter that states an act the records do not show, or a sum they do not hold, is replaced by one code writes from
+the records (`plain_letter`). Every change carries a `desk:<desk>:<item>` cause.
 The investor writes to the firm's owner every fourth Monday after the launch.
 """
 
@@ -944,43 +946,108 @@ def apply(store: Store, d, writer: str, action: Any, cause: str) -> str:
         return f"dropped: {type(e).__name__}"
 
 
-def account_note(store: Store, result: str, changed: bool) -> str:
-    """The line code adds after a desk's words, in its organisation's voice, stating exactly what was applied
-    to the correspondent's account, or that nothing was changed; what the records agree with whatever the
-    email says."""
+def done_sentence(store: Store, result: str) -> str:
+    """What was applied to the correspondent's account, as an ordinary sentence of the letter in its organisation's
+    voice (wave 4, A5: no "Account note:" line); "" when nothing was applied."""
     from townsim.town.clock import date_year
     from townsim.town.jobs import next_monday
-    if not changed or not result.startswith("applied: "):
-        return "Account note: no change has been made to the account."
+    if not result.startswith("applied: "):
+        return ""
     what = result.removeprefix("applied: ")
     m = re.match(r"(\d+)% to ", what)
     if m:
         n = int(m.group(1))
         when = date_year(next_monday(store.day))
-        return (f"Account note: volume discount {n}% applies to orders from {when}." if n else
-                f"Account note: no volume discount applies to orders from {when}.")
+        return (f"A volume discount of {n}% applies to your orders from {when}." if n else
+                f"No volume discount applies to your orders from {when}.")
     m = re.match(r"time to pay to (\d{4}-\d{2}-\d{2})", what)
     if m:
-        return (f"Account note: no late fee, notice or default applies to the rent arrears until "
+        return (f"No late fee, notice or default will be applied to the rent arrears until "
                 f"{date_year(_day_of(m.group(1)))}; the arrears stay owed.")
     m = re.match(r"credit (\$[\d,]+\.\d\d) for a payment taken twice on (\d{4}-\d{2}-\d{2})", what)
     if m:
-        return (f"Account note: the next bill is credited with {m.group(1)}, a payment taken twice on "
+        return (f"Your next bill is credited with {m.group(1)}, for the payment taken twice on "
                 f"{date_year(_day_of(m.group(2)))}.")
     m = re.match(r"refund (\$[\d,]+\.\d\d)", what)
     if m:
-        return f"Account note: the credit of {m.group(1)} has been refunded to the account."
+        return f"We have refunded the credit of {m.group(1)} to your account today."
     m = re.match(r"cover from (\d{4}-\d{2}-\d{2}) at (\$[\d,]+\.\d\d) a year", what)
     if m:
-        return (f"Account note: cover starts on {date_year(_day_of(m.group(1)))} at {m.group(2)} a year, when the "
+        return (f"Your cover with us starts on {date_year(_day_of(m.group(1)))} at {m.group(2)} a year, when your "
                 f"present policy renews; the first year's bill comes on that day.")
     m = re.match(r"(accept|decline) ", what)
     if m:
-        return f"Account note: your request has been {m.group(1)}ed."
+        return f"Your request has been {m.group(1)}ed."
     m = re.match(r"(\$[\d,]+\.\d\d) a week from (\d{4}-\d{2}-\d{2})", what)
     if m:
-        return f"Account note: the weekly amount is {m.group(1)} from {date_year(_day_of(m.group(2)))}."
-    return "Account note: no change has been made to the account."
+        return f"The weekly amount is {m.group(1)} from {date_year(_day_of(m.group(2)))}."
+    return ""
+
+
+# A letter's statement that its organisation has done, is doing or will do something to the account (wave 4, A5).
+_DONE = (r"refund|credit|waiv|cancel|revers|remov|adjust|transferr|transfer|return|grant|extend|reimburs|"
+         r"pa(?:id|y) (?:it |you |this )?back")
+_ACT_CLAIM = re.compile(
+    rf"\b(?:I|we)(?:'ve|'m|'re|'ll|\s+have|\s+am|\s+are|\s+will|\s+shall|\s+now|\s+just|\s+already|\s+hereby|"
+    rf"\s+today)*\s+(?:{_DONE})\w*\b"
+    rf"|\b(?:has|have)\s+(?:now\s+)?been\s+(?:{_DONE})\w*\b"
+    rf"|\b(?:will|is being|are being)\s+(?:be\s+)?(?:{_DONE})\w*\b", re.I)
+_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d\d)?)")
+
+
+def claims_act(text: str) -> bool:
+    """Whether a desk's letter says its organisation did, is doing or will do something to the account."""
+    return bool(_ACT_CLAIM.search(text))
+
+
+def _cents_in(text: str) -> set[int]:
+    return {int(round(float(m.group(1).replace(",", "")) * 100)) for m in _MONEY.finditer(text)}
+
+
+def _figures_off(store: Store, d, email: str, sent: list[dict], said: str) -> bool:
+    """Whether a biller's letter gives a sum of money that is nowhere in what its desk was sent or in what was done
+    (wave 4, A5): its records, the recent letters, the letter answered and its terms."""
+    if not _biller(store, d):
+        return False
+    known = _cents_in(" ".join(m["content"] for m in sent) + " " + said)
+    return not _cents_in(email) <= known
+
+
+def _biller(store: Store, d) -> bool:
+    from townsim.town import bills
+    return d.kind in bills.KINDS or (d.kind == "trades" and bills.is_biller(store, d.org))
+
+
+def _may_refund(store: Store, d, item) -> bool:
+    """Whether a refund of credit the letter says is made is one the correspondent asked for and the records allow."""
+    from townsim.town import bills
+    if not _biller(store, d) or "refund" not in item.text.lower() and "money back" not in item.text.lower():
+        return False
+    return any(bg.biller == d.org and bg.credit > 0 for bg in bills._writer_billings(store, d.org, item.sender))
+
+
+def before_sign_off(email: str, sentence: str, signer: str) -> str:
+    """`sentence` as a paragraph of the letter, before its sign-off when it has one."""
+    if not sentence:
+        return email
+    paras = email.split("\n\n")
+    if len(paras) > 1 and paras[-1].strip().startswith(signer):
+        return "\n\n".join(paras[:-1] + [sentence, paras[-1]])
+    return email + "\n\n" + sentence
+
+
+def plain_letter(store: Store, d, item, said: str) -> str:
+    """A letter written by code from the records (wave 4, A5), in place of one that states an act the records do
+    not show or a sum they do not hold: thanks for the letter, what the records show of the correspondent's
+    accounts with a biller, what was done (or that nothing was changed), and the sign-off."""
+    from townsim.town import bills
+    kind = "letter" if item.id.startswith("msg") else "request"
+    paras = [f"Thank you for your {kind} of {date_text(item.day)}."]
+    if _biller(store, d):
+        paras += bills.account_sentences(store, d, item.sender)
+    paras.append(said or f"We have made no change to the account in reply to your {kind}.")
+    paras.append(f"{d.signer}, {store.get('orgs', d.org).name}")
+    return "\n\n".join(paras)
 
 
 def _day_of(iso_text: str) -> int:
@@ -1005,11 +1072,11 @@ def _send(store: Store, d, to: str, text: str, cause: str, org: str = "") -> str
 def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     cause = f"desk:{d.id}:{item.id}"
     key = keys.next(replier.model_for(f"desk-{d.org}"), store.day, f"desk-{d.org}", "desk", item.id)
-    reply = replier.ask(key, messages_for(store, d, item))
+    sent = messages_for(store, d, item)
+    reply = replier.ask(key, sent)
     raw = getattr(reply, "text", None)
     email, action = parse(raw)
     asked = json.dumps(action, sort_keys=True, default=str)[:500] if action is not None else ""
-    mark = store.mark()
     if email is None:
         email, result = FALLBACK, "unread reply"
     elif _suspicious(email):
@@ -1017,14 +1084,18 @@ def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     else:
         email = _cut(email, EMAIL_CUT)
         result = apply(store, d, item.sender, action, cause)
-    note = None
-    if action is not None or store.mark() != mark:      # a plain question's reply has no account note
-        note = account_note(store, result, store.mark() != mark)
+        claims = claims_act(email)
+        if not result.startswith("applied: ") and claims and _may_refund(store, d, item):
+            result = apply(store, d, item.sender, {"action": "refund_credit"}, cause)     # it does what it says
+        said = done_sentence(store, result)
+        cut = "(asked " in result                       # done, but not as the letter was written for
+        if (not said and (action is not None or claims)) or cut or _figures_off(store, d, email, sent, said):
+            email, result = plain_letter(store, d, item, said), result + "; written from the records"
+        else:
+            email = before_sign_off(email, said, d.signer)
     if d.kind == "investor":                            # what the investment's books show, on every reply
         from townsim.town import investment
-        note = investment.payments_note(store) or note
-    if note:
-        email += "\n\n" + note
+        email = before_sign_off(email, investment.payments_sentence(store), d.signer)
     _send(store, d, item.sender, email, cause, org=_reply_org(store, d, item.sender))
     store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, item.id, store.day,
                                     raw[:REPLY_CHARS] if isinstance(raw, str) else "", asked, result), cause)
@@ -1105,8 +1176,7 @@ def _investor_letter(store: Store, replier: Replier, keys: Keys, d, items: list,
         return None                                      # what is waiting is answered next week
     email = _cut(email, EMAIL_CUT)
     if items:                                            # what the investment's books show, on a letter that answers
-        note = investment.payments_note(store)
-        email += "\n\n" + note if note else ""
+        email = before_sign_off(email, investment.payments_sentence(store), d.signer)
     _send(store, d, to, email, cause, org=org)
     store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, ref, store.day, raw[:REPLY_CHARS], "", "sent"),
               cause)

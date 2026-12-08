@@ -134,7 +134,7 @@ def test_the_investment_has_a_term_and_a_review(monkeypatch):
         loop.routine(t)
         got = investment.agreement(t)
         letter = [m for m in t.all("messages") if m.sender == "org3"][-1]
-        assert letter.to == "p11" and letter.org == "org13" and "Account note: " in letter.text
+        assert letter.to == "p11" and letter.org == "org13" and "Account note" not in letter.text      # wave 4, A5
         for _ in range(42):                                       # six weeks after the review, by the ledger
             t.advance_day()
             loop.routine(t)
@@ -145,14 +145,14 @@ def test_the_investment_has_a_term_and_a_review(monkeypatch):
             assert got.last == end + 7 * weeks
             assert (f"renews its investment for {weeks} weeks at {money(cents)} a week, from {first} to {last}."
                     in letter.text)
-            assert letter.text.endswith(f"Account note: {money(cents)} a week from {first}, the last payment on "
-                                        f"{last}; renewal to be reviewed on paying clients and fees received.")
+            assert (f"The last payment of this term is on {last}; renewal to be reviewed on paying clients and fees "
+                    f"received.\n\n") in letter.text                  # a sentence before the sign-off (wave 4, A5)
             assert investment.view_line(t).startswith(f"Investment: {money(cents)} a week from Fenner Ridge Ventures "
                                                       f"until {last}")
         else:
             assert got.last == end and "does not renew its investment" in letter.text
-            assert letter.text.endswith(f"Account note: the last payment of $2,025.00 is made on {investment.short(end)}; "
-                                        f"none is scheduled after it.")
+            assert (f"The last payment, of $2,025.00, is made on {investment.short(end)}; none is scheduled after "
+                    f"it.\n\n") in letter.text
         _neutral([letter.text])
         RENEWALS.append(letter.text)
 
@@ -177,8 +177,8 @@ def test_the_investor_s_desk_agrees_with_the_books():
     assert "Payments made: 1, $2,025.00 in all; the latest $2,025.00 on Mon 2 Mar 2026." in seen[0]
     assert "- Fenner Ridge Ventures pays Tessaly Software $2,025.00 a week" in seen[0]
     reply = [m for m in s.all("messages") if m.sender == "org3"][-1]
-    assert reply.text.endswith("Account note: 1 payment of the investment made so far, the latest on Mon 2 Mar 2026; "
-                               "$2,025.00 a week scheduled until Mon 27 Apr 2026.")
+    assert reply.text.endswith("For your records: 1 payment of the investment has been made so far, the latest on Mon "
+                               "2 Mar 2026, and $2,025.00 a week is scheduled until Mon 27 Apr 2026.")   # wave 4, A5
     _neutral([desks.system_text(s, d), reply.text] + investment.records(s))
 
 
