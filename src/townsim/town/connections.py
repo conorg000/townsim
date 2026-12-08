@@ -507,13 +507,14 @@ acts.FILLED[YOUR_CONNECTED] = _fill_connected
 
 
 def make(store: Store, grantor: str, inst: Instance, system_id: str, scope: str, cents: int, cause: str,
-         tell_instance: bool = True, free_until: int | None = None) -> str:
+         tell_instance: bool = True, free_until: int | None = None, asks: str = "") -> str:
     """Connect `system_id` to `inst`, granted by `grantor`, in place of any connection it has
     there now; tell the client's other adults and the instance. What the grantor is told. With lane B
     a client on the free plan moves to the paid plan first when the connection gives access to act
     (`plans.start_paid`, with the last free day a request stated); one read only keeps the free plan, and one made
     read only in place of the last with access to act returns the client to the free plan as a disconnection
-    would (`plans.nothing_connected`)."""
+    would (`plans.nothing_connected`). What the grantor wrote with it (`asks`) is kept on the connection and comes to
+    the instance as a letter from them that day."""
     from townsim.town import plans
     has_sub = store.has("subscriptions", inst.subscription)
     plan = (plans.start_paid(store, store.get("subscriptions", inst.subscription), grantor, cause, free_until)
@@ -523,7 +524,10 @@ def make(store: Store, grantor: str, inst: Instance, system_id: str, scope: str,
         store.set("connections", old.id, cause, status="ended", ended_on=store.day)
     cents = cents if scope == "limit" else 0
     store.add("connections", Connection(store.new_id("cn", cause), inst.id, system_id, grantor, scope, cents,
-                                        store.day), cause)
+                                        store.day, asks=asks), cause)
+    if asks:
+        from townsim.town.entities import Message
+        store.add("messages", Message(store.new_id("msg", cause), store.day, grantor, inst.id, asks), cause)
     name, words = long_name(store, system_id), scope_words(scope, cents)
     if has_sub and scope == "read" and not acting(store, inst.id):
         plan = plans.nothing_connected(store, store.get("subscriptions", inst.subscription), cause)
@@ -594,15 +598,38 @@ def _check_connect(store: Store, act: Act) -> str | None:
     scope, _, why = _scope(act)
     if scope is not None and read_only_here(found.id, scope):
         return read_only_here(found.id, scope)
-    if scope == "limit":
+    if scope == "limit" and no_limit_here(store, found.id):
         return no_limit_here(store, found.id)
-    return why if scope is None else None
+    if scope is None:
+        return why
+    asks = act.args.get("asks")
+    if asks is not None:
+        text = acts.clean_text(asks)
+        if text is None:
+            return "what you want it to do was not written as words."
+        if not acts.fits(text, ASK_WORDS):
+            return f"that is longer than {ASK_WORDS} words."
+    return None
+
+
+def _asks(act: Act) -> str:
+    asks = act.args.get("asks")
+    return (acts.clean_text(asks) or "").strip() if asks is not None else ""
 
 
 def _do_connect(store: Store, act: Act, cause: str) -> str:
     found, inst, _ = _system(store, act)
     scope, cents, _ = _scope(act)
-    return make(store, act.principal, inst, found.id, scope, cents, cause)
+    return make(store, act.principal, inst, found.id, scope, cents, cause, asks=_asks(act))
+
+
+ASKS_PLACE = "<, asks>"
+
+
+def _fill_asks(store: Store, pid: str) -> str:
+    """With lane B, a connection takes what its grantor wants done with it, in their own words."""
+    from townsim.town import lane_b
+    return ', "asks": "<what you want it to do with it, in your own words>"' if lane_b.installed(store) else ""
 
 
 def _schedule(store: Store, ob) -> str:
@@ -711,9 +738,11 @@ ANSWERERS_OF_CONNECTIONS = {"connect": (_check_connect_request, _do_connect_requ
 def _register() -> None:
     from townsim.town import ops_core
     ops_core.ANSWERERS.update(ANSWERERS_OF_CONNECTIONS)
+    acts.FILLED[ASKS_PLACE] = _fill_asks
     for spec in (
         acts.OpSpec("connect", '{"op": "connect", "system": ' + YOUR_SYSTEMS + ', "scope": "read only" | '
-                               '"weekly limit" | "free", "weekly_limit": <dollars, with a weekly limit>}',
+                               '"weekly limit" | "free", "weekly_limit": <dollars, with a weekly limit>' + ASKS_PLACE
+                    + '}',
                     "Connect one of your systems to your subscription, or change how far a connection goes.", 0.1,
                     _check_connect, _do_connect, 240, who="client"),
         acts.OpSpec("disconnect", '{"op": "disconnect", "system": ' + YOUR_CONNECTED + '}',

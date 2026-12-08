@@ -623,6 +623,10 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
         inst = store.get("instances", sub.instance)
         lines += [f"{_cap(client_name(store, client))} subscribes ({sub.id}) since {date_text(sub.day)}: "
                   f"{_terms_line(store, pr, sub)}.", f"Its name: {inst.name}."]
+        from townsim.town import lane_b
+        if lane_b.installed(store) and sub.asks.strip():      # their own standing words: memory, not steering
+            lines.append(f'Asked at sign-up by {store.get("people", sub.by).name}, {date_text(sub.day)}: '
+                         f'"{sub.asks.strip()}"')
         missing = []
         for system in systems_of_client(store, client):
             cn = connection_on(store, inst.id, system.id)
@@ -630,11 +634,12 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
                 missing.append(system.short)
             else:
                 may = assistant_may(pr.name, system.kind, cn.scope, cn.weekly_cents)
-                lines.append(f"Connected: {system.short} — {may} (connected by {store.get('people', cn.grantor).name}, "
-                             f"{date_text(cn.since)}).")
+                grantor = store.get('people', cn.grantor).name
+                asked = f' Asked by {grantor}: "{cn.asks}"' if cn.asks else ""
+                lines.append(f"Connected: {system.short} — {may} (connected by {grantor}, {date_text(cn.since)})."
+                             + asked)
         if missing:
             lines.append(f"Not connected: {', '.join(missing)}.")
-        from townsim.town import lane_b
         if lane_b.installed(store):
             from townsim.town import runlog
             lines += runlog.client_lines(store, pid, inst)

@@ -429,7 +429,8 @@ class Instance:
 @dataclass
 class Connection:
     """A system connected to an instance by `grantor`, with a `scope` of read, limit or free;
-    `weekly_cents` is the limit for a scope of limit. `status` is active or ended."""
+    `weekly_cents` is the limit for a scope of limit. `status` is active or ended. `asks` is what the grantor wrote
+    when connecting it, if anything."""
 
     id: str
     instance: str
@@ -440,6 +441,7 @@ class Connection:
     since: int
     status: str = "active"
     ended_on: int = -1
+    asks: str = ""                  # what its grantor wrote when connecting it, in their own words (wave 2, B)
 
 
 @dataclass

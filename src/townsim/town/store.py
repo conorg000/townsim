@@ -86,6 +86,19 @@ def _copy_list(value: Any) -> Any:
     return list(value) if isinstance(value, list) else value
 
 
+# Fields added to a kind of row after stores were pinned, left out of the state while empty, so that a store none of
+# whose rows has one keeps its hash: a connection's `asks` (wave 2, B).
+EMPTY_LEFT_OUT = {"connections": ("asks",)}
+
+
+def _row(table: str, obj: Any) -> dict:
+    out = dataclasses.asdict(obj)
+    for name in EMPTY_LEFT_OUT.get(table, ()):
+        if out.get(name) == "":
+            del out[name]
+    return out
+
+
 def _plain(value: Any) -> Any:
     """A JSON-ready copy of `value` with floats rounded so they render stably."""
     if isinstance(value, float):
@@ -330,7 +343,7 @@ class Store:
             "counters": dict(self._counters),
             "accounts": {a.id: [a.balance, a.allow_credit] for a in self.ledger.accounts.values()},
             "transfers": [list(t) for t in self.ledger.transfers],
-            "tables": {t: {i: dataclasses.asdict(o) for i, o in rows.items()} for t, rows in self._tables.items() if rows},
+            "tables": {t: {i: _row(t, o) for i, o in rows.items()} for t, rows in self._tables.items() if rows},
         })
 
     def hash(self) -> str:

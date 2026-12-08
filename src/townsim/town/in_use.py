@@ -886,11 +886,14 @@ class _Past:
                                     f"{client_name(s, c.client)}", made_on=c.signed), cause)
         s.add("subscriptions", Subscription(c.sub, self.pr.id, c.client, c.by, c.signed, asks, fee_ob, c.inst), cause)
 
-    def connect(self, c: _Client, system_id: str, scope: str, cents: int, day: int) -> None:
+    def connect(self, c: _Client, system_id: str, scope: str, cents: int, day: int, asks: str = "") -> None:
+        """A connection; `asks`, the words of the letter its grantor wrote with it, when they wrote it."""
         from townsim.town.entities import Connection
         s = self.store
-        s.add("connections", Connection(s.new_id("cn", self.cause), c.inst, system_id, _grantor(s, c.by, system_id),
-                                        scope, cents if scope == "limit" else 0, day), self.cause)
+        grantor = _grantor(s, c.by, system_id)
+        s.add("connections", Connection(s.new_id("cn", self.cause), c.inst, system_id, grantor, scope,
+                                        cents if scope == "limit" else 0, day,
+                                        asks=asks if grantor == c.by else ""), self.cause)
 
     def letter(self, day: int, sender: str, to: str, text: str) -> str:
         from townsim.town.entities import Message
@@ -938,11 +941,13 @@ class _Past:
             s.add("plans", Plan(s.new_id("pl", cause), c.sub, widened, "paid", ob, free_until), cause)
             if widened == p.signed:
                 return
+            main = _main_kind(s, p.client)
             for cn in s.where("connections", instance=c.inst):
                 scope, cents = p.scopes[cn.system]
                 if cn.status == "active" and _acting(scope):
                     s.set("connections", cn.id, cause, status="ended", ended_on=widened)
-                    self.connect(c, cn.system, scope, cents, widened)
+                    asks = _widening(s, p)[0] if cn.system.split(":", 1)[0] == main else ""
+                    self.connect(c, cn.system, scope, cents, widened, asks)     # the letter's words (wave 2, B)
         self.at(widened, 2, widen)
         for day in cycles:
             if day < 0:

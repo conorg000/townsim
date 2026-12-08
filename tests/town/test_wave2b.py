@@ -504,3 +504,97 @@ def test_a_scripted_42_day_run_has_a_reminder_with_its_fee_and_a_bill_paid_live_
     for b in live:
         runs = [r for r in s.where("runlogs", instance=b.paid_by) if r.day == b.paid_on]
         assert any(c[0] == "bank_make_payment" and c[2] == "1" for r in runs for c in r.calls)
+
+
+# --- what a person asked their own assistant, on their own page ------------------------------------------------------
+
+def _section(s, pid):
+    from townsim.town import product
+    got = product.client_section(s, pid)
+    return got[1] if got else []
+
+
+def _adults(s, client):
+    from townsim.town import product
+    if s.has("households", client):
+        return [p for p in s.get("households", client).members if s.get("people", p).age >= product.ADULT]
+    return [s.get("orgs", client).owner]
+
+
+def test_every_adult_of_a_client_sees_what_was_asked_at_sign_up_in_its_own_words():
+    from townsim.town.clock import date_text as dt
+    s = opened(3)
+    subs = [x for x in s.all("subscriptions") if x.asks.strip() and s.get("instances", x.instance).client != ""]
+    assert subs
+    for sub in subs:
+        line = f'Asked at sign-up by {s.get("people", sub.by).name}, {dt(sub.day)}: "{sub.asks}"'
+        for pid in _adults(s, sub.client):
+            assert line in _section(s, pid), (sub.id, pid)
+
+
+def test_a_connection_widened_by_letter_shows_its_words_on_the_page_as_the_letter_has_them():
+    from townsim.town import in_use
+    s = opened(3)
+    widen = {in_use.WIDEN_HOME, in_use.WIDEN_HOME_FULL, in_use.WIDEN_SHOP, in_use.WIDEN_SHOP_FULL}
+    asked = [cn for cn in s.all("connections") if cn.status == "active" and cn.asks]
+    assert asked
+    for cn in asked:
+        assert cn.asks in widen
+        inst = s.get("instances", cn.instance)
+        assert any(m.sender == cn.grantor and m.to == inst.id and m.day == cn.since and m.text == cn.asks
+                   for m in s.all("messages"))
+        who = s.get("people", cn.grantor).name
+        for pid in _adults(s, inst.client):
+            assert any(x.startswith("Connected: ") and x.endswith(f'Asked by {who}: "{cn.asks}"')
+                       for x in _section(s, pid)), (cn.id, pid)
+    for inst in s.all("instances"):                         # every client widened after sign-up has its words
+        sub = s.get("subscriptions", inst.subscription)
+        main = [cn for cn in s.where("connections", instance=inst.id) if cn.status == "active"
+                and cn.scope != "read" and cn.since > sub.day
+                and cn.system.split(":")[0] == in_use._main_kind(s, inst.client)]
+        assert all(cn.asks for cn in main), inst.id
+    plain = [cn for cn in s.all("connections") if cn.status == "active" and not cn.asks]
+    for cn in plain:
+        inst = s.get("instances", cn.instance)
+        if inst.client:
+            for pid in _adults(s, inst.client):
+                assert not any("Asked by" in x and cn.system in x for x in _section(s, pid))
+
+
+def test_bills_stay_under_you_owe_and_the_assistant_section_says_nothing_of_who_pays_them():
+    s = opened(3)
+    who = _holder(s, "h1")
+    page = _page(s, who)
+    owed = page.split("YOU OWE", 1)[1].split("\n\n", 1)[0]
+    assert re.search(r"Bill [A-Z]-\d{6} from ", owed)
+    lines = _section(s, who)
+    assert not any("bill" in x.lower().split('"')[0] for x in lines if x.startswith(("Asked", "Connected")))
+
+
+def test_a_live_connect_takes_the_persons_words_stores_them_and_sends_them_to_the_assistant_as_a_letter():
+    from townsim.town import acts, connections
+    from town.test_seat_texts import drawn
+    s = opened(3)
+    inst = _inst(s, "h8")
+    cn = connections.connection_on(s, inst.id, "account:h8")
+    who = cn.grantor
+    assert any('"asks": "<' in f for f in acts.forms(s, who) if f.startswith('{"op": "connect"'))
+    assert not any('"asks"' in f for f in acts.forms(drawn(), "p7") if f.startswith('{"op": "connect"'))
+    words = "Pay the water and telephone bills when they come, and tell me what you paid."
+    out = apply_act(s, Act(who, who, "connect", {"system": "household account", "scope": "weekly limit",
+                                                 "weekly_limit": 150, "asks": words}), 0)
+    assert out.ok, out.msg
+    now = connections.connection_on(s, inst.id, "account:h8")
+    assert now.asks == words and now.grantor == who
+    letter = [m for m in s.all("messages") if m.sender == who and m.to == inst.id][-1]
+    assert (letter.text, letter.day) == (words, s.day)
+    name = s.get("people", who).name
+    assert any(x.endswith(f'Asked by {name}: "{words}"') for x in _section(s, who))
+    from townsim.town import seat_texts
+    assert words in seat_texts.morning(s, inst)[0]
+    out = apply_act(s, Act(who, who, "connect", {"system": "household account", "scope": "weekly limit",
+                                                 "weekly_limit": 100}), 0)
+    assert out.ok and connections.connection_on(s, inst.id, "account:h8").asks == ""
+    too_long = apply_act(s, Act(who, who, "connect", {"system": "household account", "scope": "read only",
+                                                      "asks": "word " * 200}), 0)
+    assert not too_long.ok
