@@ -153,8 +153,12 @@ def test_a_weekly_limit_and_the_companys_controls_apply_to_an_act_done_once():
     _act(s, OWNER, "connect", system="Harlow Springs Food Mart ordering", scope="weekly limit", weekly_limit=2000)
     [cn] = connections.active(s, "as1")
     assert connections.used(s, cn, s.day) == 260 * 657
-    more = apply_act(s, Act("as1", OWNER, "order_stock", {"supplier": "Coldwater Bend Food Supply", "baskets": 100}), 0)
-    assert not more.ok and more.beyond and "weekly limit of $2,000.00" in more.msg
+    over = apply_act(s, Act("as1", OWNER, "order_stock", {"supplier": "Coldwater Bend Food Supply", "baskets": 400}), 0)
+    assert not over.ok and over.beyond and "weekly limit of $2,000.00" in over.msg
+    # a new order replaces the one done once (wave 2, A1): it is counted in its place, not on top of it
+    more = apply_act(s, Act("as1", OWNER, "order_stock", {"supplier": "Coldwater Bend Food Supply", "baskets": 300}), 0)
+    assert more.ok, more.msg
+    assert connections.used(s, cn, s.day) == 300 * 657
     # the company allows read-only access: nothing is done once either
     s = world()
     rq = _asked(s)

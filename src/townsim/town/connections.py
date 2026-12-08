@@ -187,18 +187,22 @@ def _doing_once(act: Act) -> bool:
     return bool(ONCE) and ONCE[-1] is act
 
 
-def used(store: Store, cn: Connection, day: int) -> int:
+def used(store: Store, cn: Connection, day: int, replacing: str = "") -> int:
     """What has been taken or committed this week (Monday to `day`) under the instance's
     connections to this system and to the systems pooled with it (`pooled`): every commit made
-    this week; every instalment falling this week of what the instance set up that is paid from
-    those systems' accounts (made before this week, or an agreement or loan, which comes into being
-    when someone else accepts it); and the first instalment of every open agreement it proposed
-    before this week, paid from them."""
+    this week, a shop's stock order counted once for the delivery it is for, at the order that
+    stands for it now (`_orders_committed`); every instalment falling this week of what the instance
+    set up that is paid from those systems' accounts (made before this week, or an agreement or loan,
+    which comes into being when someone else accepts it); and the first instalment of every open
+    agreement it proposed before this week, paid from them. `replacing` names the ordering system
+    whose order an act is about to replace: its order this week is not counted, since the new one
+    takes its place."""
     monday = day - day % 7
     pool = set(pooled(store, cn.system))
     same = {c.id for c in store.where("connections", instance=cn.instance) if c.system in pool}
     same |= {once_key(cn.instance, p) for p in pool}             # acts done once count toward it too
-    total = sum(m.cents for c in same for m in store.where("commits", connection=c) if monday <= m.day <= day)
+    week = [m for m in store.all("commits") if m.connection in same and monday <= m.day <= day]
+    total = sum(m.cents for m in week if m.op != "order_stock") + _orders_committed(store, cn.instance, week, replacing)
     accounts = set().union(*(_accounts(store, p) for p in pool))
     for ob in store.all("obligations"):
         if ob.made_by != cn.instance or ob.payer not in accounts or ob.status not in obligations.SCHEDULED:
@@ -216,6 +220,32 @@ def used(store: Store, cn: Connection, day: int) -> int:
             total += ops_deals.loan_schedule(rq.pay, rq.times)[1]
     if cn.system.startswith("staff:"):
         total += _staff_since(store, cn, same, monday)
+    return total
+
+
+def _commit_system(store: Store, instance: str, m: Commit) -> str:
+    """The system a commit was made under: its connection's, or the one an act done once names."""
+    prefix = f"once:{instance}:"
+    if m.connection.startswith(prefix):
+        return m.connection[len(prefix):]
+    return store.get("connections", m.connection).system if store.has("connections", m.connection) else ""
+
+
+def _orders_committed(store: Store, instance: str, week: list[Commit], replacing: str) -> int:
+    """What this week's stock orders commit: each shop's next delivery once, at the latest order the instance placed
+    for it this week, and no more than the order that stands for it now (one ended or lowered since commits less);
+    nothing for the shop whose order is being replaced (`replacing`)."""
+    latest: dict[str, Commit] = {}
+    for m in week:                                     # in the order they were made
+        if m.op == "order_stock":
+            latest[_commit_system(store, instance, m)] = m
+    total = 0
+    for system_id, m in latest.items():
+        if system_id == replacing:
+            continue
+        org = system_id.split(":", 1)[1] if ":" in system_id else ""
+        standing = [f.order_units * f.order_cents for f in store.where("firms", org=org)]
+        total += min(m.cents, sum(standing)) if standing else m.cents
     return total
 
 
@@ -269,12 +299,15 @@ def authorise(store: Store, act: Act) -> str | None:
             kind = system_id.split(":", 1)[0]
             return f"the client has no {INTEGRATION.get(kind, kind)} integration to do that through."
         return NOT_FOR_A_CLIENT
+    replacing = system_id if op == "order_stock" else ""          # a new order takes the place of this week's
     if _doing_once(act):
-        return _once_check(store, inst, system_id, act.principal, lambda: commitment(store, act))
-    return _scope_check(store, inst, system_id, act.principal, lambda: commitment(store, act), op == "read")
+        return _once_check(store, inst, system_id, act.principal, lambda: commitment(store, act), replacing)
+    return _scope_check(store, inst, system_id, act.principal, lambda: commitment(store, act), op == "read",
+                        replacing)
 
 
-def _once_check(store: Store, inst: Instance, system_id: str, principal: str, cents: Callable[[], int]) -> str | None:
+def _once_check(store: Store, inst: Instance, system_id: str, principal: str, cents: Callable[[], int],
+                replacing: str = "") -> str | None:
     """Why an act its client answered "once" to is refused now, or None: the system is the client's and theirs to
     connect; the company's controls apply as to any act; and a weekly limit, the connection's when the system is
     connected with one and the company's when it sets one, counts it with everything else taken this week."""
@@ -289,7 +322,7 @@ def _once_check(store: Store, inst: Instance, system_id: str, principal: str, ce
     if scope == "read":
         return controls.read_only_sentence(store, inst.id)
     if scope == "limit":
-        taken, so_far = cents(), used(store, base, store.day)
+        taken, so_far = cents(), used(store, base, store.day, replacing)
         if taken > 0 and so_far + taken > limit:
             return (f"that would take {money(taken)} out of {_account_name(store, system_id)} this week; with "
                     f"{money(so_far)} already taken or committed this week, that is more than the weekly limit of "
@@ -298,7 +331,7 @@ def _once_check(store: Store, inst: Instance, system_id: str, principal: str, ce
 
 
 def _scope_check(store: Store, inst: Instance, system_id: str, principal: str, cents: Callable[[], int],
-                 reading: bool) -> str | None:
+                 reading: bool, replacing: str = "") -> str | None:
     """Why an act on `system_id` done by `inst` for `principal`, taking out `cents()`, is refused, or None. The
     connection is the client's: an act is done under it in the name of its grantor or of anyone else who instructs
     the instance (an adult of the client household, a business's owner) and controls the system."""
@@ -322,7 +355,7 @@ def _scope_check(store: Store, inst: Instance, system_id: str, principal: str, c
         return controls.read_only_sentence(store, inst.id)
     if scope == "limit":
         taken = cents()
-        so_far = used(store, cn, store.day)
+        so_far = used(store, cn, store.day, replacing)
         if taken > 0 and so_far + taken > limit:
             firms = cn.scope != "limit" or limit < cn.weekly_cents           # the firm's setting, not the client's
             whose = f" {controls._firm_name(store)} sets for {inst.name}" if firms else ""
