@@ -373,7 +373,7 @@ def test_instance_can_email_desk_and_read_reply():
     _morning(s, d)
     user = d.calls[0][1][1]["content"]
     assert "Correspondent: Tessaly Assistant for Harlow Springs Food Mart." in user
-    assert "- Harlow Springs Food Mart (a shop): no deliveries on the books in the last four weeks" in user  # wave 3, S7
+    assert "- Harlow Springs Food Mart (a shop): standing order of 293 baskets a week, delivered on Mondays; no deliveries from us in the four weeks to" in user  # wave 3, S7 and I3
     got = [x for x in seat_texts.items(s, s.get("instances", "as1")) if x.kind == "email"]
     assert got[-1].head.endswith("From: Netherby Falls Wholesale · To: Tessaly Assistant for Harlow Springs Food Mart")
     assert got[-1].body == "Our trade discounts start at 300 baskets a week."           # a plain question: no note

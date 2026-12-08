@@ -629,10 +629,11 @@ def test_f1_the_adult_who_connected_the_household_account_deals_with_its_bills_a
     for pid in _adults_of(s, "h1"):
         page = _page(s, pid)
         shown = [b.ref for b in open_ if f"Bill {b.ref}" in page]
-        if pid == tyler:
-            assert shown == [b.ref for b in open_] and "You deal with the household's bills." in page
+        if pid == tyler:            # gate review I2: dated, since Vanessa does the household paperwork
+            assert shown == [b.ref for b in open_] and ("You have dealt with the household's bills since you "
+                                                        "connected the account to its assistant on") in page
         else:
-            assert shown == [] and "Tyler Foster deals with the household's bills." in page
+            assert shown == [] and "Tyler Foster has dealt with the household's bills since connecting" in page
     other = next(p for p in _adults_of(s, "h1") if p != tyler)           # who comes to know of a bill can pay it
     b = open_[0]
     out = apply_act(s, Act(other, other, "pay", {"to": s.get("orgs", s.get("billings", b.billing).biller).name,

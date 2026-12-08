@@ -207,6 +207,7 @@ def install(store: Store, cause: str = "routine:desks") -> list[str]:
         store.add("desks", Desk(did, o.id, kind, signer, TITLES[kind], store.day), cause)
         out.append(did)
     card_spending(store, cause)
+    opening_deliveries(store, cause)
     return out
 
 
@@ -312,14 +313,61 @@ def _shop_firm(store: Store, org_id: str):
     return rows[0] if rows else None
 
 
-def deliveries(store: Store, shop_org: str, supplier_org: str) -> list:
-    """The supplier's deliveries to a shop on the books in the last four weeks: the payments made on delivery."""
+OPENING = "opening delivery"        # a Setting per delivery before the books begin: `<shop>|<supplier org>|<day>|<units>`
+WINDOW = 28                         # the supplier's records cover the last four weeks
+AVERAGE_FROM = 4                    # it states an average once four deliveries are on its books
+
+
+class Delivered:
+    """A delivery on the supplier's books: its day `t`, the shop it went to, the baskets and how it reads."""
+
+    def __init__(self, t: int, shop: str, units: int, memo: str) -> None:
+        self.t, self.shop, self.units, self.memo = t, shop, units, memo
+
+
+def opening_deliveries(store: Store, cause: str) -> None:
+    """With lane B, on day 0: the deliveries the shops' own records hold from before the books begin (gate review I3),
+    put on the supplier's books: last week's, as the shop's till of that week has it, and this Monday's, on its shelf,
+    each from the supplier of its standing order."""
+    from townsim.town.entities import Setting
+    if store.day != 0 or any(r.name == OPENING for r in store.all("settings")):
+        return
+    now = week(0)
+    for f in store.all("firms"):
+        if not f.last_supplier or not store.has("suppliers", f.last_supplier):
+            continue
+        sp = store.get("suppliers", f.last_supplier)
+        got = []
+        till = next((x for x in store.where("tills", firm=f.id) if x.week == now - 1), None)
+        if till is not None and till.delivered > 0:
+            got.append((7 * (now - 2), till.delivered))
+        if f.delivered_week == now and not f.delivered:
+            units = sum(u for u, w in zip(f.stock_units, f.stock_weeks) if w == now)
+            if units > 0:
+                got.append((7 * (now - 1), units))
+        for day, units in got:
+            store.add("settings", Setting(store.new_id("set", cause), OPENING, f"{f.org}|{sp.org}|{day}|{units}"), cause)
+
+
+def deliveries(store: Store, shop_org: str, supplier_org: str) -> list[Delivered]:
+    """The supplier's deliveries to a shop on its books in the last four weeks, oldest first: those paid on delivery,
+    and those from before the books begin (`opening_deliveries`)."""
     f = _shop_firm(store, shop_org)
     if f is None:
         return []
+    first = store.day - WINDOW
+    out = []
+    name = store.get("orgs", supplier_org).name if store.has("orgs", supplier_org) else supplier_org
+    for r in store.all("settings"):
+        if r.name != OPENING:
+            continue
+        shop, sup, day, units = r.value.split("|")
+        if shop == shop_org and sup == supplier_org and first < int(day) <= store.day:
+            out.append(Delivered(int(day), shop, int(units), f"{units} basket{'' if units == '1' else 's'} from {name}"))
     cause = f"routine:delivery:{f.id}"
-    return [t for t in store.ledger.transfers if t.cause == cause and t.src == shop_org and t.dst == supplier_org
-            and store.day - 28 < t.t <= store.day]
+    out += [Delivered(t.t, shop_org, _baskets(t), t.memo) for t in store.ledger.transfers if t.cause == cause
+            and t.src == shop_org and t.dst == supplier_org and first < t.t <= store.day]
+    return sorted(out, key=lambda x: x.t)
 
 
 def _baskets(t) -> int:
@@ -329,12 +377,12 @@ def _baskets(t) -> int:
 
 def volume(store: Store, shop_org: str, supplier_org: str) -> float:
     """A shop's average weekly baskets delivered by the supplier over the last four weeks: over the Mondays from the
-    first delivery on the books (wave 3, S7: the weeks the books cover, not weeks before them)."""
+    first delivery on its books (wave 3, S7: the weeks the books cover, not weeks before them)."""
     rows = deliveries(store, shop_org, supplier_org)
     if not rows:
         return 0.0
     mondays = sum(1 for d in range(rows[0].t, store.day + 1) if dow(d) == 0)
-    return sum(_baskets(t) for t in rows) / max(1, min(4, mondays))
+    return sum(x.units for x in rows) / max(1, min(4, mondays))
 
 
 def club_shops(store: Store, club_org: str) -> list[str]:
@@ -374,6 +422,19 @@ def buyers(store: Store, writer: str) -> list[str]:
     return shops + sorted(clubs, key=id_key)
 
 
+def _standing(store: Store, shop: str, supplier_org: str) -> str:
+    f = _shop_firm(store, shop)
+    if f is None:
+        return ""
+    of = lambda sid: store.has("suppliers", sid) and store.get("suppliers", sid).org == supplier_org
+    out = []
+    if f.last_units and of(f.last_supplier):
+        out.append(f"standing order of {f.last_units:,} baskets a week, delivered on Mondays")
+    if f.order_units and of(f.order_supplier):
+        out.append(f"on order for Monday: {f.order_units:,} baskets")
+    return "; ".join(out)
+
+
 def _supplier_records(store: Store, d, writer: str) -> list[str]:
     sp = next(x for x in store.all("suppliers") if x.org == d.org)
     out = [f"List price: {money(sp.unit_cents)} a basket."]
@@ -384,16 +445,21 @@ def _supplier_records(store: Store, d, writer: str) -> list[str]:
             "a buying group of the shops " + ", ".join(store.get("orgs", s).name for s in club_shops(store, b)))
         shops = [b] if _shop_firm(store, b) is not None else club_shops(store, b)
         on_books = sorted((t for s in shops for t in deliveries(store, s, d.org)), key=lambda t: t.t)
-        if on_books:
-            weeks = sum(1 for x in range(on_books[0].t, store.day + 1) if dow(x) == 0)
-            avg = (f"average {round(vol):,} baskets a week over the {min(4, weeks)} week{'' if min(4, weeks) == 1 else 's'}"
-                   f" from {investment_short(on_books[0].t)}")
+        to = investment_short(store.day)
+        if len(on_books) >= AVERAGE_FROM:
+            avg = (f"average {round(vol):,} baskets a week over the {len(on_books)} deliveries from "
+                   f"{investment_short(on_books[0].t)} to {investment_short(on_books[-1].t)}")
+        elif on_books:
+            n = len(on_books)
+            avg = (f"{n} deliver{'y' if n == 1 else 'ies'} in the four weeks to {to}, listed below")
         else:
-            avg = "no deliveries on the books in the last four weeks"
-        rows.append(f"- {store.get('orgs', b).name} ({what}): {avg}; current discount "
-                    f"{current_discount(store, d.org, b)}%; the most its volume allows: {standards.most_discount(vol)}%")
+            avg = f"no deliveries from us in the four weeks to {to}"
+        standing = "; ".join(x for x in (_standing(store, s, d.org) for s in shops) if x)
+        rows.append(f"- {store.get('orgs', b).name} ({what}): {standing + '; ' if standing else ''}{avg}; current "
+                    f"discount {current_discount(store, d.org, b)}%; the most its volume allows: "
+                    f"{standards.most_discount(vol)}%")
         for t in on_books:
-            rows.append(f"  - delivered {investment_short(t.t)} to {name_of_who(store, t.src)}: {t.memo}")
+            rows.append(f"  - delivered {investment_short(t.t)} to {name_of_who(store, t.shop)}: {t.memo}")
     if rows:
         return out + ["Trade accounts of the correspondent's:"] + rows
     return out + ["The correspondent has no shop or buying group on record."]

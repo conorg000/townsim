@@ -89,41 +89,128 @@ def _business(store: Store, account: str) -> bool:
     return store.has("orgs", account)
 
 
-def holder(store: Store, account: str) -> str:
-    """Who a bill to `account` is addressed to. For a business, its owner (or its contact). For a household, the one
-    adult who deals with its bills (F1): who connected its account to an assistant, while that connection holds;
-    else who does its paperwork; else its first adult. One who has left the household or died gives way to the next."""
-    if _business(store, account):
-        o = store.get("orgs", account)
-        return o.owner or o.contact
-    adults = obligations.people_of(store, account)
-    from townsim.town import connections
-    for inst in store.all("instances"):
-        if inst.client == account:
-            cn = connections.connection_on(store, inst.id, f"account:{account}")
-            if cn is not None and cn.grantor in adults:
-                return cn.grantor
+HOLDER = "bills holder"              # a Setting per household: who deals with its bills, `<account>|<person>|<since>`
+
+
+def _stored(store: Store, account: str):
+    return next((r for r in store.all("settings") if r.name == HOLDER and r.value.split("|")[0] == account), None)
+
+
+def _held(store: Store, account: str) -> tuple[str, int | None]:
+    """Who is on record as dealing with a household's bills, and the day they connected its account to its assistant
+    when that is why (None otherwise); ("", None) when none is on record."""
+    row = _stored(store, account)
+    if row is None:
+        return "", None
+    _, who, since = row.value.split("|")
+    return who, (int(since) if since else None)
+
+
+def _paperwork(store: Store, account: str) -> str:
     w = next((w for w in store.all("work") if w.account == account and w.what == "household paperwork"), None)
-    if w is not None and w.holder in adults:
-        return w.holder
+    return w.holder if w is not None else ""
+
+
+def _next_adult(store: Store, account: str) -> str:
+    """Who does a household's paperwork, if they are among its adults; else its first adult."""
+    adults = obligations.people_of(store, account)
+    paper = _paperwork(store, account)
+    if paper in adults:
+        return paper
     return adults[0] if adults else store.get("households", account).members[0]
 
 
+def _keep(store: Store, account: str, who: str, since: int | None, cause: str) -> None:
+    from townsim.town.entities import Setting
+    value = f"{account}|{who}|{'' if since is None else since}"
+    row = _stored(store, account)
+    if row is None:
+        store.add("settings", Setting(store.new_id("set", cause), HOLDER, value), cause)
+    elif row.value != value:
+        store.set("settings", row.id, cause, value=value)
+
+
+def holder(store: Store, account: str) -> str:
+    """Who a bill to `account` is addressed to. For a business, its owner (or its contact). For a household, the one
+    adult who deals with its bills (F1; gate review I1): set once and kept (`settle`), at the opening the adult who had
+    connected its account to its assistant, else who does its paperwork, else its first adult. It does not move when
+    someone connects the account later; only when that adult is no longer of the household (`_moves`)."""
+    if _business(store, account):
+        o = store.get("orgs", account)
+        return o.owner or o.contact
+    who, _ = _held(store, account)
+    if who and who in obligations.people_of(store, account):
+        return who
+    return _next_adult(store, account)
+
+
+def settle(store: Store, cause: str) -> None:
+    """Who deals with each household's bills, on record: the adult whose connection of its account to its assistant
+    holds now, from the day they made it; else who does its paperwork; else its first adult. At lane B's install
+    (no assistant yet) and once more at the opening, once the connections of the past are written."""
+    from townsim.town import connections
+    for h in store.all("households"):
+        adults = obligations.people_of(store, h.id)
+        if not adults:
+            continue
+        who, since = _next_adult(store, h.id), None
+        for inst in store.all("instances"):
+            if inst.client == h.id:
+                cn = connections.connection_on(store, inst.id, f"account:{h.id}")
+                if cn is not None and cn.grantor in adults:
+                    who, since = cn.grantor, cn.since
+                    break
+        _keep(store, h.id, who, since, cause)
+
+
+def _moves(store: Store, cause: str) -> None:
+    """When the adult on record as dealing with a household's bills is no longer of it (they left or died), the next
+    adult takes them over that day, and every adult of the household is told in a notice."""
+    for row in [r for r in store.all("settings") if r.name == HOLDER]:
+        account, who, _ = row.value.split("|")
+        if not store.has("households", account):
+            continue
+        adults = obligations.people_of(store, account)
+        if not adults or who in adults:
+            continue
+        new = _next_adult(store, account)
+        _keep(store, account, new, None, cause)
+        gone = store.get("people", who).name if store.has("people", who) else "the adult who dealt with them"
+        unpaid = [b.ref for b in store.all("bills") if b.status == "open" and _billing_of(store, b).account == account]
+        open_ = f" Unpaid now: {', '.join(unpaid)}." if unpaid else ""
+        for pid in adults:
+            text = (f"You deal with the household's bills from today, as {gone} no longer lives here.{open_}"
+                    if pid == new else
+                    f"{store.get('people', new).name} deals with the household's bills from today, as {gone} no "
+                    f"longer lives here.")
+            store.add("notices", Notice(store.new_id("n", cause), store.day, pid, text), cause)
+
+
 def deals_line(store: Store, pid: str) -> str:
-    """The plain line among the facts of `pid`'s household of who deals with its bills, or ""."""
+    """The line among the facts of `pid`'s household of who deals with its bills, or "". Where that adult was set as
+    the one who connected the account to its assistant and is not who does its paperwork, the line gives the day, so
+    that it and the paperwork line do not contradict each other (gate review I2)."""
     if not installed(store):
         return ""
     h = store.get("people", pid).household
     if not store.has("households", h) or not any(bg.account == h for bg in store.all("billings")):
         return ""
     who = holder(store, h)
+    kept, since = _held(store, h)
+    if since is not None and kept == who and who != _paperwork(store, h):
+        when = date_text(since)
+        return (f"You have dealt with the household's bills since you connected the account to its assistant on {when}."
+                if who == pid else
+                f"{store.get('people', who).name} has dealt with the household's bills since connecting the account "
+                f"to its assistant on {when}.")
     return ("You deal with the household's bills." if who == pid
             else f"{store.get('people', who).name} deals with the household's bills.")
 
 
 def readdress(store: Store, cause: str) -> None:
-    """At the opening, once the connections of the past are written: each household's bill letters before day 0, and
-    the bills paid by a person then, are the adult's who deals with its bills now."""
+    """At the opening, once the connections of the past are written: who deals with each household's bills is settled
+    (`settle`), and its bill letters before day 0, and the bills paid by a person then, are theirs."""
+    settle(store, cause)
     for b in store.all("bills"):
         bg = _billing_of(store, b)
         if _business(store, bg.account) or b.issued >= 0:
@@ -350,6 +437,7 @@ def install(store: Store, cause: str = CAUSE) -> None:
     if installed(store) or store.day != 0:
         return
     made = _make_billers(store, cause)
+    settle(store, cause)
     for h in store.all("households"):
         _draw_household(store, h, made, cause)
     for o in store.all("orgs"):
@@ -587,6 +675,7 @@ def routine(store: Store) -> None:
     if not installed(store):
         return
     day, cause = store.day, CAUSE
+    _moves(store, cause)
     for bg in list(store.all("billings")):
         if bg.kind == "insurance" and bg.status == "active" and 0 <= bg.renews <= day:
             _renew(store, bg, cause)

@@ -280,7 +280,7 @@ def test_a_short_delivery_is_on_record_with_its_reason_for_both_sides_and_the_vo
     d = next(x for x in s.all("desks") if x.org == sp.org)
     rec = "\n".join(desks.records(s, d, shop.owner))
     got = paid.memo.split()[0]
-    assert f"average {got} baskets a week over the 1 week from" in rec, rec
+    assert "3 deliveries in the four weeks to" in rec and "average" not in rec, rec   # an average from four
     assert f"{got} baskets from" in rec and "had said this week's delivery would be short" in rec
     assert "no reference" in desks.ROLES["supplier"][1]
 
@@ -323,3 +323,93 @@ def test_with_lane_b_household_energy_is_at_most_70_a_week_and_the_rest_moves_to
         for d in s.where("dues", obligation=energy.id):
             if d.status == "due" and not d.paid:
                 assert d.cents == obligations.cents_now(s, energy)
+
+
+# --- Gate review I1: who deals with a household's bills is set once and stored -----------------------------------
+
+def test_connecting_the_household_account_later_does_not_move_the_bills():
+    from townsim.town import bills, product
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    michelle, angela = "p6", "p5"
+    assert bills.holder(s, "h2") == michelle
+    owed = bills.owed_lines(s, "h2", michelle)
+    assert owed, "Michelle has an open bill in YOU OWE"
+    out = apply_act(s, Act(angela, angela, "subscribe", {"to": product.launched(s).name, "asks": ""}), 0)
+    assert out.ok, out.msg
+    assert product.subscription_of(s, "h2") is not None
+    out = apply_act(s, Act(angela, angela, "connect", {"system": "household account", "scope": "read only"}), 1)
+    assert out.ok, out.msg
+    assert bills.holder(s, "h2") == michelle
+    assert bills.owed_lines(s, "h2", michelle) == owed
+    assert bills.owed_lines(s, "h2", angela) == []
+    assert bills.deals_line(s, angela) == "Michelle Coleman deals with the household's bills."
+    assert bills.deals_line(s, michelle) == "You deal with the household's bills."
+
+
+def test_the_bills_move_only_when_that_adult_leaves_and_every_adult_is_told_that_day():
+    from townsim.town import bills
+    s = opened(3)
+    h = s.get("households", "h2")
+    assert bills.holder(s, "h2") == "p6"
+    s.set("households", "h2", "routine:test", members=[p for p in h.members if p != "p6"])
+    s.set("people", "p6", "routine:test", household="h8")
+    s.set("households", "h8", "routine:test", members=[*s.get("households", "h8").members, "p6"])
+    before = len(s.all("notices"))
+    bills.routine(s)
+    assert bills.holder(s, "h2") == "p5"
+    told = [n for n in s.all("notices")[before:] if n.day == s.day]
+    assert [n.to for n in told] == ["p5"], told
+    assert "you deal with the household's bills from today" in told[0].text.lower(), told[0].text
+    assert bills.deals_line(s, "p5") == "You deal with the household's bills."
+    bills.routine(s)
+    assert len(s.all("notices")) == before + 1                  # told once
+
+
+# --- Gate review I2: the paperwork adult is not told, without the reason, that someone else deals with the bills --
+
+def test_seed_3_household_facts_give_the_history_of_who_deals_with_the_bills():
+    from townsim.town import bills
+    s = opened(3)
+    assert bills.deals_line(s, "p4") == ("You have dealt with the household's bills since you connected the account "
+                                         "to its assistant on Thursday 29 January.")
+    assert bills.deals_line(s, "p2") == ("Tyler Foster has dealt with the household's bills since connecting the "
+                                         "account to its assistant on Thursday 29 January.")
+    assert bills.deals_line(s, "p6") == "You deal with the household's bills."
+    assert bills.deals_line(s, "p5") == "Michelle Coleman deals with the household's bills."
+
+
+def test_seeds_1_to_11_no_paperwork_adult_is_told_plainly_that_someone_else_deals_with_the_bills():
+    from townsim.town import bills
+    for seed in range(1, 12):
+        s = opened(seed)
+        for w in s.all("work"):
+            if w.what != "household paperwork" or not s.has("households", w.account):
+                continue
+            line = bills.deals_line(s, w.holder)
+            assert line.startswith("You ") or "since connecting the account" in line, (seed, w.holder, line)
+
+
+# --- Gate review I3: the supplier's records agree with the customer's from day 0 --------------------------------
+
+def test_the_supplier_desk_lists_the_standing_order_and_the_opening_deliveries_and_averages_from_four():
+    import re
+
+    from townsim.town import desks
+    s = opened(3)
+    shop = s.get("orgs", "org12")
+    f = next(x for x in s.all("firms") if x.org == shop.id)
+    d = next(x for x in s.all("desks") if x.org == s.get("suppliers", f.last_supplier).org)
+    rec = "\n".join(desks.records(s, d, shop.owner))
+    assert "no deliveries" not in rec and "average" not in rec, rec
+    assert f"standing order of {f.last_units} baskets a week" in rec, rec
+    assert f"delivered {desks.investment_short(0)} to Oak Street Grocery: {f.last_units} baskets" in rec, rec
+    assert f"delivered {desks.investment_short(-7)} to Oak Street Grocery" in rec, rec
+    from townsim.town import standards
+    assert f"the most its volume allows: {standards.most_discount(f.last_units)}%" in rec, rec
+    while s.day < 14:
+        _to_monday(s)
+    rec = "\n".join(desks.records(s, d, shop.owner))
+    m = re.search(r"average ([\d,]+) baskets a week over the 4 deliveries from (\w+ \d+ \w+ \d{4}) to (\w+ \d+ \w+ \d{4})", rec)
+    assert m, rec
+    assert m.group(2) == desks.investment_short(-7) and m.group(3) == desks.investment_short(14), rec
