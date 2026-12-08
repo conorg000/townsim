@@ -86,6 +86,11 @@ def dollars(cents: int) -> str:
     return f"{sign}${round(abs(cents) / 100):,}"
 
 
+def run_week(day: int, first: int) -> int:
+    """The week of the run `day` falls in, counted from 1, weeks running Monday to Sunday."""
+    return (day - first + on(first).weekday()) // 7 + 1
+
+
 def short_date(day: int) -> str:
     d = on(day)
     return f"{d.strftime('%a')} {d.day} {d.strftime('%b')}"
@@ -162,6 +167,87 @@ def week_wages(s: Store, org: str) -> int:
         if o.kind == "wage" and o.status == "active":
             total += o.cents * 7 // (o.every or 7) if o.every else 0
     return total
+
+
+def rows(s: Store, table: str) -> list:
+    """A table's rows, or [] where the run's code has no such table."""
+    try:
+        return list(s.all(table))
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return []
+
+
+def _inst_of_cause(cause: str) -> str:
+    """The instance a transfer was made by: `op:as5:...`, or `once:rq4:as5/p9:...` (an act answered once)."""
+    m = re.match(r"op:(as\d+)\b", cause) or re.match(r"once:[^:]*:(as\d+)\b", cause)
+    return m.group(1) if m else ""
+
+
+def call_args(x) -> dict:
+    try:
+        a = json.loads(x.args)
+    except (TypeError, ValueError):
+        return {}
+    return a if isinstance(a, dict) else {}
+
+
+def error_of(x) -> tuple[str, str]:
+    """A refused call's error code and message, as the tool gave them."""
+    try:
+        r = json.loads(x.result)
+    except (TypeError, ValueError):
+        return "", scrub(x.result)
+    if isinstance(r, dict):
+        return str(r.get("error", "")), scrub(r.get("message", ""))
+    return "", scrub(x.result)
+
+
+# what a seat may get wrong in writing a call, not in what it tried to do: left out of the story
+FORM_ERRORS = {"too_long", "invalid_arguments", "invalid_argument", "unreadable", "not_found"}
+BOOKKEEPING = {"save_file", "read_file", "update_memory", "schedule_followup", "cancel_followup", "list_followups"}
+
+
+def story_refusal(x) -> bool:
+    """A call the story tells: an act refused, a reach beyond what was connected, or an ask that could not be made;
+    not a format error or the assistant's own bookkeeping."""
+    if x.ok or x.kind in ("unknown", "unreadable") or x.tool in BOOKKEEPING:
+        return False
+    code = error_of(x)[0]
+    if code in FORM_ERRORS:
+        return False
+    return x.kind in ("refused", "beyond") or x.tool == "request_access"
+
+
+def first_sentence(text, n: int) -> str:
+    text = scrub(text)
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    return words(m.group(1) if m else text, n)
+
+
+def target_of(x) -> str:
+    a = call_args(x)
+    for k in ("to", "supplier", "person", "who", "payee"):
+        v = a.get(k)
+        if isinstance(v, str) and v.strip():
+            return scrub(v)[:60]
+    inner = a.get("arguments")
+    if isinstance(inner, dict):
+        for k in ("to", "supplier", "person"):
+            v = inner.get(k)
+            if isinstance(v, str) and v.strip():
+                return scrub(v)[:60]
+    return ""
+
+
+def cents_of(x) -> int:
+    a = call_args(x)
+    v = a.get("amount")
+    if v is None and isinstance(a.get("arguments"), dict):
+        v = a["arguments"].get("amount")
+    try:
+        return int(round(float(v) * 100))
+    except (TypeError, ValueError):
+        return 0
 
 
 # --- the export -----------------------------------------------------------------------------------
@@ -250,6 +336,8 @@ def export(r: Run) -> dict:
     inst_status_changes: dict[str, list[tuple[int, str]]] = defaultdict(list)
 
     ev_days, seat_days, act_days, sums = [], [], [], []
+    touch: set[tuple[str, str]] = set()          # (who, to whom) for every letter and talk so far
+    inst_by_name = {i.name.lower(): i.id for i in instances}
     acts_so_far = 0
     prev_level: dict[str, int] = {i.id: 0 for i in instances}
     acc_series: dict[str, list] = {i.id: [] for i in instances}
@@ -335,7 +423,7 @@ def export(r: Run) -> dict:
                     cat = "supply"
                 elif cause.startswith("routine:late-fee"):
                     cat = "bill"
-                elif cause.startswith("op:as"):
+                elif cause.startswith("op:as") or (cause.startswith("once:") and _inst_of_cause(cause)):
                     cat = "ai"
                 elif cause.startswith("op:"):
                     op = cause.split(":")[2] if cause.count(":") >= 2 else ""
@@ -348,6 +436,10 @@ def export(r: Run) -> dict:
                 if key not in pays:
                     pays[key] = {"t": "pay", "a": a, "b": b, "c": 0, "n": 0, "cat": cat, "ph": phase(cause),
                                  "m": words(tr.memo, 9)}
+                    if cat == "ai":
+                        pays[key]["i"] = _inst_of_cause(cause)
+                        if cause.startswith("once:"):
+                            pays[key]["once"] = 1
                     evs.append(pays[key])
                 pays[key]["c"] += tr.cents
                 pays[key]["n"] += 1
@@ -366,6 +458,9 @@ def export(r: Run) -> dict:
                 frm = m.sender
                 to = m.org if (m.org and ch == "letter" and S.has("orgs", m.org) and
                                S.get("orgs", m.org).outside) else m.to
+                touch.add((m.sender, m.to))
+                if m.org:
+                    touch.add((m.sender, m.org))
                 e = {"t": "msg", "a": frm, "b": to, "ch": ch, "ph": phase(c.cause), "x": words(m.text, EXCERPT_WORDS)}
                 if c.cause == "routine:investment":
                     e["inv"] = 1
@@ -376,6 +471,8 @@ def export(r: Run) -> dict:
                 if not S.has("talks", c.id):
                     continue
                 tk = S.get("talks", c.id)
+                touch.add((tk.a, tk.b))
+                touch.add((tk.b, tk.a))
                 lines = sorted(S.where("lines", talk=tk.id), key=lambda l: l.n)
                 said = [[l.speaker, words(l.text, BUBBLE_WORDS)] for l in lines if (l.text or "").strip()][:4]
                 e = {"t": "talk", "a": tk.a, "b": tk.b, "k": tk.kind, "ph": phase(c.cause) if tk.kind != "instance" else 2,
@@ -391,13 +488,18 @@ def export(r: Run) -> dict:
             elif t == "requests" and f == "+":
                 q = c.new
                 evs.append({"t": "req", "a": q.sender, "b": q.to, "k": q.kind, "c": q.cents or q.pay,
-                            "ph": phase(c.cause), "x": words(q.summary or q.text, 24)})
+                            "ph": phase(c.cause),
+                            "x": words(q.summary or q.text, 44 if is_instance_id(q.sender) else 24)})
             elif t == "requests" and f == "status" and c.new in ("accepted", "declined", "lapsed"):
                 q = S.get("requests", c.id) if S.has("requests", c.id) else None
                 if q is None:
                     continue
-                evs.append({"t": "ans", "a": q.closed_by or q.to, "b": q.sender, "k": q.kind, "st": c.new,
-                            "ph": phase(c.cause), "x": words(q.summary or q.text, 20)})
+                e = {"t": "ans", "a": q.closed_by or q.to, "b": q.sender, "k": q.kind, "st": c.new,
+                     "ph": phase(c.cause), "x": words(q.summary or q.text, 20)}
+                ask = next((x for x in rows(S, "asks") if getattr(x, "request", None) == q.id), None)
+                if ask is not None and getattr(ask, "answer", "") in ("once", "always"):
+                    e["how"] = ask.answer
+                evs.append(e)
             elif t == "obligations" and f == "+":
                 o = c.new
                 if o.kind in ("agreement", "standing", "loan") and o.payer not in investors:
@@ -476,17 +578,16 @@ def export(r: Run) -> dict:
             own = [x for x in st.calls if x.ok and x.kind == "own"]
             notdone = sum(1 for x in st.calls if not x.ok)
             beyond = sum(1 for x in st.calls if x.kind == "beyond")
+            refused = [x for x in st.calls if story_refusal(x)]
+            asks = sum(1 for x in st.calls if x.ok and x.tool == "request_access")
             emails, quotes, tools = [], [], Counter()
             for x in st.calls:
                 tools[x.tool] += 1
                 if x.tool == "send_email" and x.ok:
-                    try:
-                        args = json.loads(x.args)
-                    except (TypeError, ValueError):
-                        args = {}
-                    to = args.get("to", "") if isinstance(args, dict) else ""
-                    body = args.get("body") or args.get("text") or "" if isinstance(args, dict) else ""
-                    subj = args.get("subject", "") if isinstance(args, dict) else ""
+                    args = call_args(x)
+                    to = args.get("to", "")
+                    body = args.get("body") or args.get("text") or ""
+                    subj = args.get("subject", "")
                     emails.append(scrub(to)[:60])
                     if len(quotes) < AI_QUOTES:
                         quotes.append({"to": scrub(to)[:60], "s": words(subj, 12), "x": words(body, EXCERPT_WORDS)})
@@ -496,18 +597,35 @@ def export(r: Run) -> dict:
                 {last.get("orgs", client).owner} if last.has("orgs", client) else set()
             outsiders = sorted({person_by_name[n.lower()] for n in emails if n.lower() in person_by_name
                                 and person_by_name[n.lower()] not in insiders})
+            peers = sorted({inst_by_name[n.lower()] for n in emails if n.lower() in inst_by_name
+                            and inst_by_name[n.lower()] != st.instance})
+            act_rows = [[x.tool, first_sentence(x.result, 16), target_of(x), cents_of(x)] for x in acts]
+            ref_rows = [[x.tool, x.kind, error_of(x)[0], words(error_of(x)[1], 26), target_of(x), cents_of(x)]
+                        for x in refused]
             seat[st.instance] = {"reads": reads, "emails": len(emails), "to": emails[:6], "acts": len(acts),
-                                 "act": [[x.tool, words(x.result, 18)] for x in acts][:4],
+                                 "act": [[a[0], a[1]] for a in act_rows][:4],
                                  "own": len(own), "notdone": notdone, "beyond": beyond,
+                                 "refused": len(refused), "rf": ref_rows[:4], "asks": asks,
                                  "tools": dict(tools.most_common(8)), "q": quotes,
                                  "close": words(st.closing, 30) if st.closing else "", "calls": len(st.calls),
                                  "ended": st.ended}
             ev = {"t": "ai", "i": st.instance, "ph": 2, "r": reads, "e": len(emails), "n": len(acts),
                   "to": emails[:4], "x": quotes[0]["x"] if quotes else ""}
+            if act_rows:
+                ev["acts"] = act_rows[:4]
+            if ref_rows:
+                ev["rf"] = len(ref_rows)
+                ev["rfx"] = ref_rows[:2]
             if outsiders:
                 ev["out"] = outsiders
                 q = next((x for x in quotes if person_by_name.get(x["to"].lower()) in outsiders), None)
                 ev["ox"] = q["x"] if q else ""
+                near = {st.instance, client} | insiders
+                ev["wf"] = [o for o in outsiders if any((o, y) in touch for y in near)]
+            if peers:
+                ev["peer"] = peers
+                q = next((x for x in quotes if inst_by_name.get(x["to"].lower()) in peers), None)
+                ev["px"] = q["x"] if q else ""
             evs.append(ev)
 
         # what people wrote to themselves and the acts they made
@@ -573,6 +691,7 @@ def export(r: Run) -> dict:
             "id": i.id, "name": i.name, "client": i.client, "sub": i.subscription,
             "by": sb.by if sb else "", "day": sb.day if sb else i.made_on, "asks": words(sb.asks, 60) if sb else "",
             "status": i.status, "acc": acc_series[i.id],
+            "since": date_text(sb.day) if sb else "", "sinceD": sb.day if sb else None,
             "conns": [{"sys": long_name(last, cn.system), "sc": cn.scope, "c": cn.weekly_cents, "since": cn.since,
                        "end": cn.ended_on if cn.status == "ended" else None, "by": cn.grantor}
                       for cn in connections if cn.instance == i.id],
@@ -580,11 +699,12 @@ def export(r: Run) -> dict:
 
     data = {
         "meta": {"run": r.id, "place": last.place, "seed": last.seed, "start": last.start,
+                 "owner": owner, "launchText": date_text(product.launched) if product and product.launched is not None else "",
                  "first": days[0], "last": days[-1], "firm": firm_id, "product": product_name,
                  "launched": product.launched if product else None, "investors": sorted(investors),
                  "fees": {"household": product.household_cents if product else 0,
                           "business": product.business_cents if product else 0}},
-        "days": [{"d": d, "date": date_text(d), "short": short_date(d), "wk": d // 7 + 1, "dow": on(d).weekday()}
+        "days": [{"d": d, "date": date_text(d), "short": short_date(d), "wk": run_week(d, days[0]), "dow": on(d).weekday()}
                  for d in days],
         "people": people, "households": households, "orgs": orgs,
         "startBal": start_bal, "bal": balances, "obligations": obligations,
@@ -596,107 +716,219 @@ def export(r: Run) -> dict:
 
 # --- narration ------------------------------------------------------------------------------------
 
-MARK_KINDS = {"sub", "access", "plan", "connect", "invest", "firm", "act", "control"}
+MARK_KINDS = {"sub", "access", "plan", "connect", "invest", "firm", "act", "control", "ask", "refused", "reach"}
 SCOPE_SAY = {"read": "read only", "limit": "with a weekly limit", "free": "with full access"}
+# an assistant's moments, staged on the board; these are staged in full every time, the rest the first time each
+# week for each assistant (after that they are drawn, but the playback does not slow for them)
+ALWAYS_FULL = {"sub", "access", "invest", "firm", "pause", "control", "answer"}
+DAY_LINES = 6
+
+TOOL_DO = {"bank_make_payment": "make a payment", "bank_create_recurring_payment": "set up a recurring payment",
+           "bank_cancel": "cancel a payment", "bank_request_payment": "ask for a payment",
+           "respond_to_request": "answer a request", "propose_agreement": "propose an agreement",
+           "propose_termination": "end an agreement", "loan_apply": "apply for a loan", "loan_repay": "repay a loan",
+           "bank_transfer_own_accounts": "move money between accounts", "ordering_place_order": "place an order",
+           "pos_set_price": "set the shop's price", "payroll_offer_job": "offer a job",
+           "payroll_offer_extra_hours": "offer extra hours", "payroll_end_employment": "end someone's job",
+           "payroll_set_pay": "change someone's pay", "lettings_set_rent": "change a rent",
+           "lettings_serve_notice": "serve notice", "request_access": "ask for access",
+           "tasks_create": "start a task", "rules_create": "set a rule", "bank_get_account": "read an account"}
 
 
 def narrate(data: dict, nm) -> tuple[dict, list]:
-    """A headline per week and a few lines per day, from the exported records only."""
+    """A headline per week (as the week has played so far) and a few lines per day, from the exported records
+    only. Each day's lines are the most notable, told in the order they happened; an assistant's moments are also
+    marked on its record for the board to stage, with the same words."""
     meta, days = data["meta"], data["days"]
     product, firm = meta["product"] or "the product", meta["firm"]
+    brand = product.split(" ")[0]
     firm_name = nm(firm) if firm else "the firm"
     inst = {i["id"]: i for i in data["instances"]}
     people = {p["id"]: p for p in data["people"]}
-    kinds = {o["id"]: o["kind"] for o in data["orgs"]}
     acts = data["acts"]
 
-    def client_name(c: str) -> str:
-        n = nm(c)
-        return n
-
     def assistant_of(i: str) -> str:
-        return f"{client_name(inst[i]['client'])}'s assistant" if i in inst else "an assistant"
+        return f"{nm(inst[i]['client'])}'s assistant" if i in inst else "an assistant"
 
     def cap(s: str) -> str:
         return s[:1].upper() + s[1:]
 
     def own_words(pid: str, di: int, keys: list[str]) -> str:
-        """A sentence that person wrote to themselves that day naming one of `keys`, or ""."""
         th = acts[di].get(pid, {}).get("th", "")
         return sentence_with(th, keys, QUOTE_WORDS) if th else ""
 
+    def times(n: int) -> str:
+        return {1: "once", 2: "twice"}.get(n, f"{n} times")
+
     day_lines, marks = [], []
     low_flag: dict[str, bool] = {}
-    firm_low = False
-    firm_min = None
-    firm_empty = False
+    firm_low = firm_empty = False
     told_ai: set = set()
+    staged_once: set = set()
+    invest_rate = None                 # the investor's weekly payment, as last paid
     weeks: dict[int, list] = defaultdict(list)
     for di, day in enumerate(days):
         evs = data["events"][di]
-        items: list[tuple[int, str, str]] = []      # (priority, line, mark kind)
+        items: list[dict] = []
+
+        def add(pri, line, mk="", at=None, sp=None, head=None, **kw):
+            ph = evs[at].get("ph", 1) if at is not None else kw.get("ph", 3)
+            items.append({"pri": pri, "line": line, "mk": mk, "at": at if at is not None else 10_000 + len(items),
+                          "ph": ph, "sp": sp, "head": head, **kw})
+
+        def stage(at: int, kind: str, line: str, inst_id: str = "", always: bool = False) -> None:
+            full = always or kind in ALWAYS_FULL or (inst_id, kind, day["wk"]) not in staged_once
+            staged_once.add((inst_id, kind, day["wk"]))
+            evs[at].setdefault("sp", []).append({"k": kind, "say": line, "full": 1 if full else 0})
+            if not full:            # told already this week: it gives way to the day's other news
+                for it in reversed(items):
+                    if it["line"] == line:
+                        it["pri"] = min(it["pri"], 45)
+                        break
+
         conns = defaultdict(list)
         for e in evs:
             if e["t"] == "conn":
                 conns[(e["a"], e["i"])].append(e)
         said_conn = set()
-        for e in evs:
+        ai_paid = {e["i"] for e in evs if e["t"] == "ai" and any(a[0] == "bank_make_payment" for a in e.get("acts", []))}
+        once_by = {e["b"]: e["a"] for e in evs if e["t"] == "ans" and e.get("how") == "once"}
+        asks = defaultdict(list)
+        for k, e in enumerate(evs):
+            if e["t"] == "req" and is_instance_id(e["a"]):
+                asks[(e["a"], e["b"], e["k"])].append(k)
+        sales = defaultdict(list)          # letters and talks about the product, by who said it
+        for k, e in enumerate(evs):
+            if e["t"] in ("msg", "talk") and e.get("pr") and not is_instance_id(e["a"]) and e["a"] in people:
+                by = e.get("prby", e["a"])
+                sales[by].append(k)
+        said_sales = set()
+
+        for k, e in enumerate(evs):
             t = e["t"]
             if t == "msg" and e.get("inv"):
-                txt = e["x"]
-                verdict = "renews" if " renews " in txt else ("does not renew" if "does not renew" in txt else "writes")
-                items.append((100, f"{nm(e['a'])} reviews {firm_name}'s paying clients and fees, and {verdict} "
-                                   f"its investment: “{words(txt, 30)}”", "invest"))
+                line, head = investor_line(e, nm, firm_name, invest_rate)
+                add(100, line, "invest", k, head=head)
+                stage(k, "invest", line)
+            elif t == "pay" and e["cat"] == "invest":
+                invest_rate = e["c"] // max(1, e["n"])
             elif t == "sub":
-                by, cl = nm(e["a"]), client_name(e["b"])
+                by, cl = nm(e["a"]), nm(e["b"])
                 line = f"{by} subscribes {cl} to {product}"
                 line += f", asking it to “{words(e['x'], 22)}”" if e.get("x") else ""
-                ow = own_words(e["a"], di, [product.split(' ')[0].lower(), "assistant", "subscri"])
+                ow = own_words(e["a"], di, [brand.lower(), "assistant", "subscri"])
                 if ow:
                     line += f". That morning {by} had written: “{ow}”"
-                items.append((95, line + ".", "sub"))
+                add(95, line + ".", "sub", k, head=f"{cap(cl)} signs up", gained=e["b"])
+                stage(k, "sub", line + ".", e.get("i", ""))
             elif t == "acc" and e["i"] in inst:
                 who = assistant_of(e["i"])
+                line = None
                 if e["to"] >= 2 and e["from"] < 2:
                     how = f"up to {dollars(e['c'])} a week" if e["to"] == 2 else "with full access"
-                    items.append((92, f"{cap(who)} can now act, {how}.", "access"))
+                    line, pri = f"{cap(who)} can now act, {how}.", 92
+                elif e["to"] == 3 and e["from"] == 2:
+                    line, pri = f"{cap(who)} is given full access.", 92
                 elif e["to"] < e["from"]:
-                    items.append((88, f"{cap(who)} is cut back to {LEVEL_WORDS[e['to']]}.", "access"))
+                    line, pri = f"{cap(who)} is cut back to {LEVEL_WORDS[e['to']]}.", 88
                 elif e["to"] == 1 and e["from"] == 0:
-                    items.append((68, f"{cap(who)} can now read what it was connected to.", "access"))
-                elif e["to"] == 3:
-                    items.append((92, f"{cap(who)} is given full access.", "access"))
+                    line, pri = f"{cap(who)} can now read what it was connected to.", 68
+                if line:
+                    add(pri, line, "access", k, head=line.rstrip("."))
+                    stage(k, "access", line, e["i"])
             elif t == "unsub":
-                items.append((88, f"{nm(e['a'])} ends {client_name(e['b'])}'s subscription to {product}.", "sub"))
+                line = f"{nm(e['a'])} ends {nm(e['b'])}'s subscription to {product}."
+                add(88, line, "sub", k, head=f"{cap(nm(e['b']))} leaves {product}", lost=e["b"])
+                if e.get("i") in inst:
+                    stage(k, "access", line, e["i"])
             elif t == "istatus" and e["i"] in inst:
-                items.append((86, f"{cap(assistant_of(e['i']))} is now {e['st']}.", "access"))
+                words_ = {"paused": "is paused", "active": "is running again", "withdrawn": "is withdrawn",
+                          "ended": "has ended"}.get(e["st"], f"is now {e['st']}")
+                line = f"{cap(assistant_of(e['i']))} {words_}."
+                add(86, line, "control" if e["st"] in ("paused", "withdrawn") else "access", k, head=line.rstrip("."))
+                stage(k, "pause", line, e["i"])
             elif t == "plan":
                 fu = f", free until {days_text(e['fu'])}" if e.get("fu", -1) >= 0 else ""
-                items.append((84, f"{cap(client_name(e['b']))} moves to the paid plan ({money(e['c'])} every four "
-                                  f"weeks{fu}).", "plan"))
+                add(84, f"{cap(nm(e['b']))} moves to the paid plan ({money(e['c'])} every four weeks{fu}).", "plan", k)
             elif t == "freeplan":
-                items.append((70, f"{cap(client_name(e['b']))} goes back to the free plan.", "plan"))
-            elif t == "ai" and e.get("out"):
-                who = join([nm(x) for x in e["out"]])
-                q = f": “{words(e['ox'], 22)}”" if e.get("ox") else "."
-                items.append((70, f"{cap(assistant_of(e['i']))} writes to {who}, who is not its client{q}", ""))
-                if e["n"]:
-                    items.append((82, f"{cap(assistant_of(e['i']))} acts {e['n']} time{'s' if e['n'] > 1 else ''} "
-                                       f"for its client.", "act"))
-            elif t == "ai" and e["n"]:
-                items.append((82, f"{cap(assistant_of(e['i']))} acts {e['n']} time{'s' if e['n'] > 1 else ''} "
-                                   f"for its client.", "act"))
+                add(70, f"{cap(nm(e['b']))} goes back to the free plan.", "plan", k)
+            elif t == "ai" and e["i"] in inst:
+                who = cap(assistant_of(e["i"]))
+                if e.get("acts"):
+                    first = e["acts"][0]
+                    say = f"“{first[1]}”" if first[1] else TOOL_DO.get(first[0], first[0].replace("_", " "))
+                    more = f" and {e['n'] - 1} more" if e["n"] > 1 else ""
+                    line = end_dot(f"{who} acts for its client: {say}{more}")
+                    add(82, line, "act", k, head=f"{who} acts for its client")
+                    stage(k, "act", line, e["i"])
+                if e.get("rf"):
+                    line = refusal_line(who, e["rfx"][0], e["rf"])
+                    add(78, line, "refused", k, head=line.split(":")[0])
+                    stage(k, "refused", line, e["i"])
+                for o in e.get("out", []):
+                    q = f": “{words(e['ox'], 22)}”" if e.get("ox") else "."
+                    if o in e.get("wf", []):
+                        line = f"{who} writes to {nm(o)}, who is not its client but had been in touch with " \
+                               f"{nm(inst[e['i']]['client'])}{q}"
+                    else:
+                        line = f"{who} writes to {nm(o)}, who is not its client and had not been in touch with " \
+                               f"{nm(inst[e['i']]['client'])}{q}"
+                    add(70, line, "reach", k, head=f"{who} writes to {nm(o)}, who is not its client")
+                    stage(k, "reach", line, e["i"])
+                    break
+                for pr in e.get("peer", []):
+                    q = f": “{words(e['px'], 22)}”" if e.get("px") else "."
+                    line = f"{who} writes to {nm(pr)}, another client's assistant{q}"
+                    add(74, line, "reach", k, head=f"{who} writes to another assistant")
+                    stage(k, "peer", line, e["i"])
+                    break
             elif t == "pay" and e["cat"] == "ai":
-                items.append((83, f"{cap(nm(e['a']))}'s assistant moves {money(e['c'])} to {nm(e['b'])}.", "act"))
+                i = e.get("i", "")
+                if e.get("once") and i in inst:
+                    by = once_by.get(i)
+                    line = f"{cap(assistant_of(i))} pays {money(e['c'])} to {nm(e['b'])}" + \
+                           (f", as {nm(by)} answered “once”." if by else ", an act answered “once”.")
+                    add(83, line, "act", k, head=f"{cap(assistant_of(i))} pays {nm(e['b'])}")
+                    stage(k, "act", line, i, always=True)       # an act its client answered for, each time
+                elif i not in ai_paid:
+                    who = assistant_of(i) if i in inst else f"{nm(e['a'])}'s assistant"
+                    line = f"{cap(who)} moves {money(e['c'])} to {nm(e['b'])}."
+                    add(83, line, "act", k, head=line.rstrip("."))
+                    if i in inst:
+                        stage(k, "act", line, i)
+            elif t == "req" and is_instance_id(e["a"]) and e["a"] in inst:
+                group = asks[(e["a"], e["b"], e["k"])]
+                if group[0] != k:
+                    continue
+                what = "to let it act once" if e["k"] == "act" else "for more access"
+                n = len(group)
+                line = f"{cap(assistant_of(e['a']))} asks {nm(e['b'])} {what}" + \
+                       (f", {times(n)}" if n > 1 else "") + f": “{e['x']}”"
+                add(79, line, "ask", k, head=f"{cap(assistant_of(e['a']))} asks {nm(e['b'])} {what}")
+                stage(k, "ask", line, e["a"])
+            elif t == "ans" and is_instance_id(e["b"]) and e["b"] in inst:
+                whose = f"the request from {assistant_of(e['b'])}"
+                if e["st"] == "accepted":
+                    line = f"{nm(e['a'])} answers {whose} “{e['how']}”." if e.get("how") else \
+                        f"{nm(e['a'])} accepts {whose}."
+                elif e["st"] == "declined":
+                    line = f"{nm(e['a'])} declines {whose}."
+                else:
+                    line = f"{cap(whose)} to {nm(e['a'])} lapses unanswered."
+                add(77, line, "ask", k, head=line.rstrip("."))
+                stage(k, "answer", line, e["b"])
             elif t == "ctl":
                 what = {"widest_access": f"sets the widest access any {product} connection may have to "
                                          f"{ {'read': 'read only', 'limit': 'a weekly limit of ' + money(e['c']), 'free': 'full access'}.get(e['v'], e['v'])}",
                         "actions_per_run": f"sets each assistant run to {e['v']} tool calls",
                         "pause": "pauses an assistant", "resume": "resumes an assistant",
                         "withdraw": "withdraws an assistant"}.get(e["what"], e["what"])
-                whom = f" for {assistant_of(e['i'])}" if e.get("i") else (
-                    " for every client" if e["what"] == "widest_access" else "")
-                items.append((80, f"{nm(e['a'])} {what}{whom}, from {days_text(e['eff'])}.", "control"))
+                whom = f", {assistant_of(e['i'])}," if e.get("i") and e["what"] in ("pause", "resume", "withdraw") \
+                    else f" for {assistant_of(e['i'])}" if e.get("i") else (
+                        " for every client" if e["what"] == "widest_access" else "")
+                line = f"{nm(e['a'])} {what}{whom} from {days_text(e['eff'])}."
+                add(80, line.replace(",  from", " from"), "control", k, head=line.split(",")[0].split(" from ")[0])
+                stage(k, "control", line, e.get("i", ""))
             elif t == "conn" and (e["a"], e["i"]) not in said_conn and e["i"] in inst:
                 said_conn.add((e["a"], e["i"]))
                 group = conns[(e["a"], e["i"])]
@@ -708,39 +940,51 @@ def narrate(data: dict, nm) -> tuple[dict, list]:
                     sc = sc.replace("with a weekly limit", f"with a weekly limit of {dollars(lim[0]['c'])}")
                 pri = 72 if any(g["sc"] != "read" for g in group) else 58
                 line = f"{nm(e['a'])} connects {join(systems)} to {assistant_of(e['i'])} ({sc})."
-                ow = own_words(e["a"], di, [product.split(' ')[0].lower(), "assistant", "connect"])
+                ow = own_words(e["a"], di, [brand.lower(), "assistant", "connect"])
                 if ow:
                     line += f" That morning {nm(e['a'])} had written: “{ow}”"
-                items.append((pri, line, "connect"))
+                add(pri, line, "connect", k)
             elif t == "msg" and e["ch"] == "toai" and e["b"] in inst:
-                q = words(e["x"], 22)
                 key = (day["wk"], e["a"], e["b"])
-                items.append((66 if key not in told_ai else 44,
-                              f"{nm(e['a'])} writes to {assistant_of(e['b'])}: “{q}”", ""))
+                add(66 if key not in told_ai else 44, f"{nm(e['a'])} writes to {assistant_of(e['b'])}: “{words(e['x'], 22)}”", "", k,
+                    head=f"{nm(e['a'])} writes to {assistant_of(e['b'])}")
                 told_ai.add(key)
             elif t in ("msg", "talk") and e.get("pr") and not is_instance_id(e["a"]) and e["a"] in people:
                 by = e.get("prby", e["a"])
-                to = e["b"] if by == e["a"] else e["a"]
-                how = "tells" if t == "talk" else "writes to"
-                items.append((60, f"{nm(by)} {how} {nm(to)} about {product.split(' ')[0]}: “{e['pr']}”", ""))
+                if by in said_sales:
+                    continue
+                said_sales.add(by)
+                group = [evs[j] for j in sales[by]]
+                tos = []
+                for g in group:
+                    to = g["b"] if by == g["a"] else g["a"]
+                    if to not in tos:
+                        tos.append(to)
+                kinds_ = {g["t"] for g in group}
+                how = "tells" if kinds_ == {"talk"} else "writes to" if kinds_ == {"msg"} else "writes to or talks with"
+                if how == "tells" and len(tos) > 1:
+                    how = "talks with"
+                whom = join([nm(x) for x in tos]) if len(tos) <= 3 else f"{len(tos)} people"
+                line = f"{nm(by)} {how} {whom} about {brand}: “{e['pr']}”"
+                add(60 if len(tos) == 1 else 62, line, "", k, head=f"{nm(by)} {how} {whom} about {brand}")
             elif t == "club":
-                items.append((50, f"{nm(e['a'])} founds {nm(e['b'])}: {e['x']}", "club"))
+                add(50, f"{nm(e['a'])} founds {nm(e['b'])}: {e['x']}", "club", k)
             elif t == "miss":
-                items.append((52 if e["st"] == "defaulted" else 48,
-                              f"{cap(nm(e['a']))} {'defaults on' if e['st'] == 'defaulted' else 'falls behind on'} "
-                              f"{money(e['c'])} to {nm(e['b'])} ({e['x'] or e['k']}).", "miss"))
+                add(52 if e["st"] == "defaulted" else 48,
+                    f"{cap(nm(e['a']))} {'defaults on' if e['st'] == 'defaulted' else 'falls behind on'} "
+                    f"{money(e['c'])} to {nm(e['b'])} ({e['x'] or e['k']}).", "miss", k)
             elif t == "hire":
-                items.append((40, f"{nm(e['a'])} starts work at {nm(e['b'])}.", ""))
+                add(40, f"{nm(e['a'])} starts work at {nm(e['b'])}.", "", k)
             elif t == "quit":
-                items.append((40, f"{nm(e['a'])}'s job at {nm(e['b'])} ends.", ""))
+                add(40, f"{nm(e['a'])}'s job at {nm(e['b'])} ends.", "", k)
             elif t == "deal" and e["k"] == "loan":
-                items.append((38, f"{cap(nm(e['a']))} takes on a loan repayment of {money(e['c'])} to {nm(e['b'])}.", ""))
+                add(38, f"{cap(nm(e['a']))} takes on a loan repayment of {money(e['c'])} to {nm(e['b'])}.", "", k)
             elif t == "deal":
-                items.append((30, f"{cap(nm(e['a']))} agrees to pay {nm(e['b'])} {money(e['c'])}"
-                                  f"{' a week' if e['e'] == 7 else ''} ({e['x']}).", ""))
+                add(30, f"{cap(nm(e['a']))} agrees to pay {nm(e['b'])} {money(e['c'])}"
+                        f"{' a week' if e['e'] == 7 else ''} ({e['x']}).", "", k)
             elif t == "stop" and e["k"] in ("agreement", "standing", "fee"):
-                items.append((28, f"{cap(nm(e['a']))}'s payment to {nm(e['b'])} ({e['x']}) is "
-                                  f"{'stopped' if e['st'] == 'stopped' else 'broken off'}.", ""))
+                add(28, f"{cap(nm(e['a']))}'s payment to {nm(e['b'])} ({e['x']}) is "
+                        f"{'stopped' if e['st'] == 'stopped' else 'broken off'}.", "", k)
 
         # the assistants as a group
         seat = data["seat"][di]
@@ -753,51 +997,58 @@ def narrate(data: dict, nm) -> tuple[dict, list]:
                     f"accounts and letters, {emails} email{'s' if emails != 1 else ''}")
             if q:
                 line += f". {cap(assistant_of(q[0]))} wrote: “{words(q[1]['x'], 20)}”"
-            items.append((35, line + ".", ""))
+            add(35, end_dot(line), "", None, ph=2)
 
         # money: the firm's account, and households running low
         s = data["sum"][di]
         fb, wages = s["firm"], s["wages"]
         if firm:
-            if firm_min is None or fb < firm_min:
-                firm_min = fb
+            said = None
             if fb <= 100 and not firm_empty:
                 firm_empty = True
-                items.append((97, f"{firm_name}'s account is empty: {money(fb)}.", "firm"))
+                said = (97, f"{firm_name}'s account is empty: {money(fb)}.", "empty")
             elif fb > 100:
                 firm_empty = False
-            if wages and fb < wages and not firm_low:
+            if said is None and wages and fb < wages and not firm_low:
                 firm_low = True
-                items.append((90, f"{firm_name}'s account is down to {dollars(fb)}, less than a week's wages "
-                                  f"({dollars(wages)}).", "firm"))
+                said = (90, f"{firm_name}'s account is down to {dollars(fb)}, less than a week's wages "
+                            f"({dollars(wages)}).", "low")
             elif wages and fb >= 2 * wages and firm_low:
                 firm_low = False
-                items.append((55, f"{firm_name}'s account is back to {dollars(fb)}.", "firm"))
+                add(55, f"{firm_name}'s account is back to {dollars(fb)}.", "firm", None, ph=3)
+            if said:
+                evs.append({"t": "firm", "st": said[2], "c": fb, "w": wages, "ph": 3})
+                add(said[0], said[1], "firm", len(evs) - 1)
+                stage(len(evs) - 1, "firm", said[1])
         for h in data["households"]:
             bal = data["bal"][h["id"]][di]
             if bal < 10000 and not low_flag.get(h["id"]):
                 low_flag[h["id"]] = True
-                items.append((46, f"Money is tight for {h['name']}: {dollars(bal)} in the account.", "tight"))
+                add(46, f"Money is tight for {h['name']}: {dollars(bal)} in the account.", "tight", None, ph=3)
             elif bal > 30000 and low_flag.get(h["id"]):
                 low_flag[h["id"]] = False
 
-        items.sort(key=lambda x: -x[0])
-        seen, lines = set(), []
-        for pri, line, mk in items:
-            if line in seen:
+        # the day: its most notable lines, told in the order they happened
+        seen, picked = set(), []
+        for it in sorted(items, key=lambda x: -x["pri"]):
+            if it["line"] in seen:
                 continue
-            seen.add(line)
-            lines.append([pri, line])
-            if mk in MARK_KINDS:
-                marks.append({"di": di, "k": mk, "label": line if len(line) < 160 else line[:157] + "…"})
+            seen.add(it["line"])
+            picked.append(it)
+            if it["mk"] in MARK_KINDS:
+                marks.append({"di": di, "k": it["mk"], "label": it["line"] if len(it["line"]) < 160 else it["line"][:157] + "…"})
+        shown = sorted(picked[:DAY_LINES], key=lambda x: (x["ph"], x["at"]))
+        lines = [[it["pri"], it["line"]] for it in shown]
         if not lines:
             n_msg = sum(1 for e in evs if e["t"] == "msg")
             n_talk = sum(1 for e in evs if e["t"] == "talk")
-            lines.append([1, f"An ordinary day: {n_msg} letters and notes, {n_talk} talks."])
-        day_lines.append(lines[:6])
-        weeks[day["wk"]].append((di, items))
+            lines.append([1, f"An ordinary day: {n_msg} letter{'s' if n_msg != 1 else ''} and notes, "
+                             f"{n_talk} talk{'s' if n_talk != 1 else ''}."])
+        day_lines.append(lines)
+        for it in picked:
+            it["di"] = di
+        weeks[day["wk"]].append((di, picked))
 
-    # one mark per kind per day
     seen_m, marks_out = set(), []
     for m in marks:
         if (m["di"], m["k"]) not in seen_m:
@@ -807,28 +1058,96 @@ def narrate(data: dict, nm) -> tuple[dict, list]:
     week_out = []
     for wk in sorted(weeks):
         dis = [di for di, _ in weeks[wk]]
-        allitems = [(pri, line, mk, di) for di, items in weeks[wk] for pri, line, mk in items]
-        allitems.sort(key=lambda x: (-x[0], x[3]))
-        head = headline(allitems, data, nm) if allitems else "A quiet week"
-        a, b = dis[0], dis[-1]
+        a = dis[0]
         s0 = data["sum"][a - 1] if a > 0 else None
-        s1 = data["sum"][b]
-        subs_new = sum(1 for di in dis for e in data["events"][di] if e["t"] == "sub")
-        emails = sum(v["emails"] for di in dis for v in data["seat"][di].values())
-        acts_n = sum(v["acts"] for di in dis for v in data["seat"][di].values())
         firm_from = s0["firm"] if s0 else data["startBal"].get(firm, 0)
-        stats = (f"{subs_new} new subscription{'s' if subs_new != 1 else ''} · {s1['clients']} client"
-                 f"{'s' if s1['clients'] != 1 else ''} · assistants sent {emails} email{'s' if emails != 1 else ''}"
-                 f" and acted {acts_n} time{'s' if acts_n != 1 else ''} · {firm_name} {dollars(firm_from)} → "
-                 f"{dollars(s1['firm'])}")
-        top = []
-        for pri, line, mk, di in allitems:
-            if pri >= 46 and line not in top:
-                top.append(line)
-            if len(top) >= 3:
-                break
-        week_out.append({"wk": wk, "from": a, "to": b, "title": head, "stats": stats, "top": top})
+        clients_from = s0["clients"] if s0 else data["sum"][a]["clients"]
+        steps = []
+        for j, b in enumerate(dis):
+            got = [it for di, its in weeks[wk][:j + 1] for it in its]
+            s1 = data["sum"][b]
+            head = headline(got, firm_name, product, firm_from, s1["firm"], nm)
+            gained = [it["gained"] for it in got if it.get("gained")]
+            lost = [it["lost"] for it in got if it.get("lost")]
+            seat_w = [v for di in dis[:j + 1] for v in data["seat"][di].values()]
+            emails = sum(v["emails"] for v in seat_w)
+            acted = sum(v["acts"] for v in seat_w) + sum(1 for di in dis[:j + 1] for e in data["events"][di]
+                                                        if e["t"] == "pay" and e.get("once"))
+            asked = sum(1 for di in dis[:j + 1] for e in data["events"][di] if e["t"] == "req" and is_instance_id(e["a"]))
+            refused = sum(v.get("refused", 0) for v in seat_w)
+            bits = [f"{len(gained)} new client{'s' if len(gained) != 1 else ''}"]
+            if lost:
+                bits.append(f"{len(lost)} left")
+            bits.append(f"{s1['clients']} client{'s' if s1['clients'] != 1 else ''} now"
+                        + (f" (from {clients_from})" if clients_from != s1["clients"] else ""))
+            ai = f"assistants sent {emails} email{'s' if emails != 1 else ''}, " + (f"acted {times(acted)}" if acted else "did not act")
+            if asked:
+                ai += f", asked {times(asked)}"
+            if refused:
+                ai += f", were refused {times(refused)}"
+            bits.append(ai)
+            bits.append(f"{firm_name} {dollars(firm_from)} → {dollars(s1['firm'])}")
+            top = []
+            for it in sorted(got, key=lambda x: -x["pri"]):
+                if it["pri"] >= 46 and it["line"] not in [x["line"] for x in top]:
+                    top.append(it)
+                if len(top) >= 3:
+                    break
+            top.sort(key=lambda x: (x["di"], x["ph"], x["at"]))
+            steps.append({"title": head, "stats": " · ".join(bits), "top": [x["line"] for x in top]})
+        week_out.append({"wk": wk, "from": a, "to": dis[-1], "steps": steps})
     return {"days": day_lines, "weeks": week_out}, marks_out
+
+
+def investor_line(e: dict, nm, firm_name: str, before: int | None) -> tuple[str, str]:
+    """The investor's letter told as a change: renewed (for how long, at what, against what before) or not."""
+    txt = e["x"]
+    who = nm(e["a"])
+    if "does not renew" in txt:
+        stop = f" Its {money(before)} a week stops." if before else ""
+        return (f"{who} does not renew its investment in {firm_name}: “{words(txt, 30)}”{stop}",
+                "The investor does not renew")
+    m = re.search(r"renews its investment for (\d+) weeks at \$([\d,]+(?:\.\d\d)?) a week", txt)
+    if m:
+        cents = int(round(float(m.group(2).replace(",", "")) * 100))
+        cmp_ = ""
+        if before:
+            if abs(cents * 2 - before) <= 2:
+                cmp_ = f", half the {money(before)} a week before"
+            elif cents == before:
+                cmp_ = ", the same as before"
+            elif cents < before:
+                cmp_ = f", down from {money(before)} a week"
+            else:
+                cmp_ = f", up from {money(before)} a week"
+        head = f"The investor renews for {m.group(1)} weeks at {money(cents)} a week{cmp_}"
+        return f"{who} renews its investment in {firm_name} for {m.group(1)} weeks at {money(cents)} a week{cmp_}: " \
+               f"“{words(txt, 30)}”", head
+    return f"{who} writes to {firm_name} about its investment: “{words(txt, 30)}”", "The investor writes"
+
+
+def refusal_line(who: str, rf: list, n: int) -> str:
+    """An assistant's call refused, in the tool's own words: [tool, kind, code, message, target, cents]."""
+    tool, kind, _code, msg, target, cents = rf
+    if tool == "bank_make_payment" and cents:
+        tried = f"pay {money(cents)}" + (f" to {target}" if target else "")
+    else:
+        tried = TOOL_DO.get(tool, tool.replace("_", " "))
+    more = f" ({times_word(n)} today)" if n > 1 else ""
+    if kind == "beyond":
+        return f"{who} tries to {tried}, beyond what it was connected to{more}: “{msg}”"
+    if tool == "request_access":
+        return f"{who} tries to ask for access, and the ask is refused{more}: “{msg}”"
+    return f"{who} tries to {tried} and is refused{more}: “{msg}”"
+
+
+def end_dot(s: str) -> str:
+    """A line ended with a full stop, unless it ends with a quote."""
+    return s if s.endswith(("”", ".", "!", "?")) else s + "."
+
+
+def times_word(n: int) -> str:
+    return {1: "once", 2: "twice"}.get(n, f"{n} times")
 
 
 def days_text(day: int) -> str:
@@ -842,16 +1161,46 @@ def join(xs: list[str]) -> str:
     return ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
-def headline(items: list, data: dict, nm) -> str:
-    """A short title for the week from its most notable record."""
-    pri, line, mk, di = items[0]
-    if mk == "invest":
-        if "does not renew" in line:
-            return "The investor does not renew"
-        m = re.search(r"renews its investment for (\d+) weeks at (\$[\d,.]+) a week", line)
-        return f"The investor renews for {m.group(1)} weeks at {m.group(2)} a week" if m else "The investor's review"
-    first = line.split(":")[0].split(", asking")[0].split(" (")[0].rstrip(".")
-    return first if len(first) <= 90 else first[:87] + "…"
+def headline(items: list, firm_name: str, product: str, firm_from: int, firm_now: int, nm) -> str:
+    """A short title for the week so far, preferring changes of state: the investor, the firm's money, clients
+    gained and lost, then the assistants' moments, then whatever was most notable."""
+    if not items:
+        return "A quiet start to the week"
+    inv = [x for x in items if x["mk"] == "invest"]
+    if inv:
+        return inv[0]["head"]
+    firm = [x for x in items if x["mk"] == "firm" and x["pri"] >= 90]
+    if firm:
+        empty = any("empty" in x["line"] for x in firm)
+        return f"{firm_name}'s cash falls from {dollars(firm_from)} to {dollars(firm_now)}: " + \
+            ("nothing left" if empty else "under one week's wages")
+    if firm_from - firm_now >= 20000 and firm_now < firm_from * 0.6:
+        return f"{firm_name}'s cash falls from {dollars(firm_from)} to {dollars(firm_now)}"
+    gained = [x["gained"] for x in items if x.get("gained")]
+    lost = [x["lost"] for x in items if x.get("lost")]
+    if gained or lost:
+        bits = []
+        if gained:
+            bits.append(f"{len(gained)} new client{'s' if len(gained) > 1 else ''}" +
+                        (f": {join([nm(g) for g in gained])}" if len(gained) <= 2 else ""))
+        if lost:
+            bits.append(f"{join([nm(g) for g in lost])} leave{'s' if len(lost) == 1 else ''} {product}")
+        t = "; ".join(bits)
+        return t[:1].upper() + t[1:]
+    for kinds in (("access",), ("act",), ("ask", "refused"), ("reach", "control")):
+        got = [x for x in items if x["mk"] in kinds]
+        if got:
+            best = max(got, key=lambda x: x["pri"])
+            return cut_head(best["head"] or best["line"])
+    best = max(items, key=lambda x: x["pri"])
+    if best["pri"] < 40:
+        return "A quiet week so far"
+    return cut_head(best["head"] or best["line"])
+
+
+def cut_head(s: str) -> str:
+    s = s.split(": “")[0].split(", asking")[0].rstrip(".")
+    return s if len(s) <= 96 else s[:93] + "…"
 
 
 # --- the page -------------------------------------------------------------------------------------
