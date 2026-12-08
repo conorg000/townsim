@@ -279,14 +279,16 @@ def _weekly(store: Store, obs) -> int:
     return round(sum(obligations.cents_now(store, o) * 7 / o.every for o in obs))
 
 
-def budget(store: Store, household: str) -> Budget:
-    """A household's `Budget` as the store stands; its draws on a stream of its own."""
+def budget(store: Store, household: str, coming: tuple = ()) -> Budget:
+    """A household's `Budget` as the store stands, with `coming`, (cents, every) of agreements about to be made, among
+    its agreements as they will be (fix round 3, N4); its draws on a stream of its own."""
     from townsim.town import bills, pastlines
     from townsim.town.acts import savings_of
     live = [o for o in store.all("obligations") if o.status in obligations.SCHEDULED and o.every]
     income = _weekly(store, [o for o in live if o.payee == household])
-    agreements = _weekly(store, [o for o in live if o.payer == household
-                                 and o.payee not in (obligations.CARD, savings_of(household))])
+    agreements = round(sum(obligations.cents_now(store, o) * 7 / o.every for o in live if o.payer == household
+                           and o.payee not in (obligations.CARD, savings_of(household)))
+                       + sum(cents * 7 / every for cents, every in coming))
     regular = round(bills.yearly_regular(store, household) / 52)
     food = pastlines.usual_food(store, household)
     one_offs = bills.one_off_allowance(store, household)
@@ -304,21 +306,31 @@ def budget(store: Store, household: str) -> Budget:
                   max(0, card - room))
 
 
-def put_by(store: Store, cause: str) -> None:
+def put_by(store: Store, cause: str, coming: dict | None = None) -> None:
     """With lane B, on day 0, once the bills are in place (`lane_b.install`): each household's card level is set from
     its `budget`, and the band it may set it within (`band`); and a household that saves puts its savings by each week,
     by a standing payment of its own to its own savings on the day its main wage comes (Monday without one), stopped or
-    changed as any standing payment is. It has run since before the eight weeks a statement shows before the opening
-    (`pastlines`)."""
+    changed as any standing payment is. It has run for as many weeks as its savings hold of it (`pastlines.saved_weeks`,
+    fix round 3, N5). Made again by the opening in use once its subscriptions are written, so that what the level was
+    set from counts the subscription a household has (N4): a household's transfer already set is changed to what its
+    budget now says (none is ever left under `SAVING_LEAST`). `coming`: each household's agreements about to be made
+    (`budget`), as the opening's subscription fees are written after it sizes the weeks."""
+    from townsim.town.acts import savings_of
     for h in store.all("households"):
         ob, lv = everyday(store, h.id), _level(store, h.id)
         if ob is None or lv is None:
             continue
-        b = budget(store, h.id)
-        _set_cents(store, ob, b.card, cause)
-        store.set("spending", lv.id, cause, base_cents=b.card, ordinary_cents=b.base)
-        if b.savings:
+        b = budget(store, h.id, (coming or {}).get(h.id, ()))
+        if ob.cents != b.card:
+            _set_cents(store, ob, b.card, cause)
+        if (lv.base_cents, lv.ordinary_cents) != (b.card, b.base):
+            store.set("spending", lv.id, cause, base_cents=b.card, ordinary_cents=b.base)
+        put = next((o for o in store.where("obligations", payer=h.id) if o.payee == savings_of(h.id)
+                    and o.memo == SAVINGS_MEMO and o.status in obligations.SCHEDULED), None)
+        if put is None and b.savings:
             _to_savings(store, h.id, b.savings, cause)
+        elif put is not None and put.cents != b.savings:
+            _set_cents(store, put, max(b.savings, SAVING_LEAST), cause)
 
 
 def wage_day(store: Store, household: str) -> int:
@@ -330,7 +342,6 @@ def wage_day(store: Store, household: str) -> int:
 
 def _to_savings(store: Store, household: str, cents: int, cause: str) -> None:
     from townsim.town.acts import savings_of
-    from townsim.town.statement import PAST_WEEKS
     savings = savings_of(household)
     if not store.ledger.has(savings):
         store.open_account(savings, cause)
@@ -339,7 +350,8 @@ def _to_savings(store: Store, household: str, cents: int, cause: str) -> None:
               if store.has("people", p) and store.get("people", p).age >= obligations.ADULT]
     ob = obligations.create(store, kind="standing", payer=household, payee=savings, cents=cents, first=first, every=7,
                             memo=SAVINGS_MEMO, ends="payer", made_by=adults[0] if adults else "", cause=cause)
-    store.set("obligations", ob, cause, since=first - 7 * PAST_WEEKS)
+    from townsim.town.pastlines import saved_weeks
+    store.set("obligations", ob, cause, since=first - 7 * saved_weeks(store, household))
 
 
 def _ordinary_energy(store: Store, household: str, cause: str) -> int:

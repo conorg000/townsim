@@ -1273,8 +1273,10 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
     subscription, instance, free plan and connections), its widening (its letter, the fee from the end of the paid
     plan's free weeks, the paid plan, the acting connections), the fees it paid before day 0 (`pastfees`), and its
     runs of the last four weeks with their weekly letters; then each assistant's memory file, and every instance's
-    `seen` set to what the store holds, so that nothing of the past is new on the first morning. No money moves and
-    no notice is written."""
+    `seen` set to what the store holds, so that nothing of the past is new on the first morning. No notice is written
+    and no money moves, but this: with the fees written, each household's week is sized again (`desks.put_by`, fix
+    round 3, N4), and an opening balance raised where the first fortnight or the savings' weeks before now need it
+    (`pastlines.raise_main`, `raise_savings`), as opening balances are set."""
     from townsim.town import lane_b, product, seat_texts
     if not lane_b.installed(store):
         raise ValueError("the opening in use needs lane B installed")
@@ -1297,12 +1299,18 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
         for p in sorted(d.picks, key=lambda p: p.signed):
             clients.append(past.pick(p, _asks(store, d.rng, p)))
             asked[p.client] = _widening(store, p)[1] if p.widened is not None else None
+        from townsim.town import bills, desks, pastlines
+        fees: dict[str, list] = {}          # each week sized again counting the fee each client will pay (fix 3, N4),
+        for p in d.picks:                   # before the past runs write their letters of it
+            if p.widened is not None:
+                fees.setdefault(p.client, []).append((_price(store, past.pr, p.client), past.pr.fee_days))
+        desks.put_by(store, cause, fees)
         past.run()
-        from townsim.town import bills
         bills.readdress(store, cause)       # the bills' letters of the past are the adult's who deals with them (F1)
+        pastlines.raise_main(store, cause)  # a fortnight's money, the fees written (N1), and savings that could have
+        pastlines.raise_savings(store, cause)   # held the weeks before (R2), before the past is sized
         for c in clients:
             store.set("instances", c.inst, cause, notes=memory(store, c, asked.get(c.client)))
-        from townsim.town import pastlines
         pastlines.write(store, cause)       # what each statement shows of the weeks before (wave 4, B4b)
         seen = seat_texts.highest(store)
         for c in clients:

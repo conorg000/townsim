@@ -17,7 +17,8 @@ lines as records (`PastLines`), drawn from what the store holds at the opening:
 - first of all, the balance brought forward on the first day, which is what the account held on the opening morning
   less everything after it, so that the lines add up to that balance. A household that would have been overdrawn
   at some point of them moved what it did not keep to its own savings, by hand (`_moves`); a savings account that could
-  not have held its lines had a higher opening balance, set at lane B's install (`raise_savings`).
+  not have held its lines had a higher opening balance, set at lane B's install (`raise_savings`), as a main account
+  that could not carry its first fortnight did (`raise_main`, fix round 3, N1), before the lines are sized.
 
 Nothing `write` does moves money or changes a balance; a statement merges these lines in before the ledger's
 (`statement.statement`)."""
@@ -241,6 +242,55 @@ def _moves(store: Store, out: _Lines, opening: dict[str, int], first: int, cause
 SAVED_WEEKS = (20, 150)              # a saver holds about this many weeks of its transfer (wave 4, C1, fix round 2)
 
 
+def saved_weeks(store: Store, household: str) -> int:
+    """How many weeks a household has put by into its savings: drawn within `SAVED_WEEKS` on its own stream; its
+    transfer began that many weeks before its first instalment here (fix round 3, N5), and its savings hold at least
+    that many weeks of it (`_raised`)."""
+    return random.Random(f"savings-held:{store.seed}:{household}").randint(*SAVED_WEEKS)
+
+
+FORTNIGHT = 14                       # the days a household's opening balance must carry it through (fix round 3, N1)
+KEPT = (0.25, 1.0)                   # with at least this share of a week at its card level left at the lowest point
+
+
+def fortnight_low(store: Store, household: str) -> int:
+    """The lowest a household's main account comes to over the `FORTNIGHT` from today, as foreseen: what it pays and
+    is paid on a schedule as the bank's forecast counts it (`statement.lowest`; a week of the card at its level), each
+    bill already open falling due in it (on its day, or today if past it), and its usual week of food on its shopping
+    day (`usual_food`)."""
+    from townsim.town.obligations import upcoming
+    day = store.day
+    moves = [(max(u.day, day), int(u.out), -u.cents if u.out else u.cents)
+             for u in upcoming(store, household, FORTNIGHT - 1) if u.out or u.day >= day]
+    for b in store.all("bills"):
+        if b.status == "open" and store.get("billings", b.billing).account == household and b.due < day + FORTNIGHT:
+            moves.append((max(b.due, day), 1, -max(0, b.cents + b.fee - b.credit - b.paid)))
+    food = usual_food(store, household)
+    shop_day = next((b.shop_day for b in store.all("buyers") if b.account == household), None)
+    moves += [(d, 1, -food) for d in range(day, day + FORTNIGHT) if food and clock.dow(d) == shop_day]
+    balance = low = store.balance(household)
+    for _, _, cents in sorted(moves, key=lambda m: m[:2]):
+        balance += cents
+        low = min(low, balance)
+    return low
+
+
+def raise_main(store: Store, cause: str) -> None:
+    """Fix round 3, N1: with lane B, on day 0, no household opens into weeks it cannot meet: where its lowest point over
+    the coming `FORTNIGHT` (`fortnight_low`) is under a share of a week at its card level drawn within `KEPT` on its own
+    stream, its main opening balance is raised to that, in whole tens of dollars, as opening balances are set. Done
+    before the weeks before the opening are sized, so that they add up to the balance raised."""
+    from townsim.town import desks
+    for h in store.all("households"):
+        ob = desks.everyday(store, h.id)
+        if ob is None:
+            continue
+        keep = round(ob.cents * random.Random(f"opening-kept:{store.seed}:{h.id}").uniform(*KEPT))
+        lack = keep - fortnight_low(store, h.id)
+        if lack > 0:
+            store.transfer(OPENING, h.id, -(-lack // 1000) * 1000, "opening balance", cause)
+
+
 def _raised(store: Store, account: str, rows: list[tuple], held: int, cause: str) -> None:
     """C1 rework, R2: a household that saves holds savings: where its savings hold less than its weekly transfer times
     a number of weeks within `SAVED_WEEKS` drawn on its own stream, they are raised to that; and a savings account that
@@ -252,7 +302,7 @@ def _raised(store: Store, account: str, rows: list[tuple], held: int, cause: str
     household = account.removeprefix(savings_of(""))
     weekly = sum(o.cents for o in store.where("obligations", payer=household) if o.payee == account
                  and o.memo == desks.SAVINGS_MEMO and o.status in SCHEDULED)
-    weeks = random.Random(f"savings-held:{store.seed}:{household}").randint(*SAVED_WEEKS)
+    weeks = saved_weeks(store, household)
     more = max(0, -(-(weekly * weeks - held) // MOVE_ROUND) * MOVE_ROUND)
     low = _low(rows, held + more)
     if low < 0:

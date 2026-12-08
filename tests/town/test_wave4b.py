@@ -838,9 +838,10 @@ def _theirs(s, h, cause):
     return who in s.get("households", h).members or (s.has("instances", who) and s.get("instances", who).client == h)
 
 
-def _left_alone(s, h, start):
-    """Whether no act of the household's people (or its assistant) changed its card level or anything it paid or was
-    paid on a schedule at the opening. What they set up afterwards, or paid by hand, is counted in `_as_budgeted`."""
+def _acted(s, h, start):
+    """The first day an act of the household's people (or its assistant) changed its card level or anything it paid or
+    was paid on a schedule at the opening; 365 for none. What they set up afterwards, or paid by hand, is counted in
+    `_as_budgeted`."""
     from townsim.town import desks
     _, obs = start
     lv = desks._level(s, h)
@@ -848,8 +849,14 @@ def _left_alone(s, h, start):
         if not c.cause.startswith(("op:", "auto:", "narr:")) or not _theirs(s, h, c.cause):
             continue
         if (c.table == "obligations" and c.id in obs and c.field != "+") or (c.table == "spending" and c.id == lv.id):
-            return False
-    return True
+            return c.day
+    return 365
+
+
+def _left_alone(s, h, start, until=365):
+    """Whether the household was left alone (`_acted`) before day `until`: up to its first day of trouble (N3), what it
+    does once in trouble does not undo that it was left alone until then."""
+    return _acted(s, h, start) >= until
 
 
 def _as_budgeted(s, lows, h, start):
@@ -892,7 +899,8 @@ def _as_budgeted(s, lows, h, start):
 
 
 def test_r3_a_household_left_alone_for_a_year_has_no_card_declined_and_never_reaches_0(year):
-    """R3. Over a scripted year of seed 3, a household left alone (`_left_alone`) and not set up short (its card at its
+    """R3. Over a scripted year of seed 3, a household left alone (`_left_alone`) up to its first day of trouble (N3;
+    its days of trouble judged until it acts) and not set up short (its card at its
     floor above its room, named in the R4 table) has no day that ends with its main account at $0 and no week of its
     card declined, unless that day is explained: a household that drew more in one-off bills than its allowance, was
     paid less than its budget counted (an employer that could not pay its wages), or whose people spent by hand or set
@@ -900,15 +908,106 @@ def test_r3_a_household_left_alone_for_a_year_has_no_card_declined_and_never_rea
     of trouble is a failure only where what that leaves is not above $0, or not at least what the card lacked."""
     from townsim.town import obligations
     s, lows, start = year
-    held = [h for h in start if _left_alone(s, h, start[h]) and not start[h][0].short]
-    assert len(held) >= len(start) // 2, held
-    for h in held:
-        budgeted = _as_budgeted(s, lows, h, start[h])
+    held = 0
+    for h in start:
         trouble = {d: 1 for d in range(1, 365) if lows[h][d - 1] <= 0}
         card = next(o for o in start[h][1].values() if o.payee == obligations.CARD)
         for due in s.where("dues", obligation=card.id):
             lacked = obligations.due_cents(s, s.get("obligations", card.id), due.day) - due.paid
             if due.status in ("paid", "void") and lacked > 0 and 1 <= due.day <= 364:   # a week of the card declined
                 trouble[due.day] = max(trouble.get(due.day, 0), lacked)
+        if not _left_alone(s, h, start[h], min(trouble, default=365)) or start[h][0].short:
+            continue
+        held += 1
+        budgeted = _as_budgeted(s, lows, h, start[h])
+        acted = _acted(s, h, start[h])                  # its days of trouble until it acted: after that, its own doing
         for d, lacked in sorted(trouble.items()):
-            assert budgeted[d - 1] >= lacked, (h, d, lacked, budgeted[d - 1])
+            if d < acted:
+                assert budgeted[d - 1] >= lacked, (h, d, lacked, budgeted[d - 1])
+    assert held >= len(start) // 2, held
+
+
+# --- Fix round 3 (after the re-review) --------------------------------------------------------------------------------
+
+def test_n1_no_household_opens_into_a_fortnight_it_cannot_meet():
+    """N1. With lane B, on day 0, a household's main opening balance is raised, as opening balances are set and in
+    whole tens of dollars, where its lowest point over the first fortnight would be under a drawn quarter to a whole
+    week of its card level; so the bank's own forecast of the fortnight never goes below a quarter of a week of card,
+    with the lane alone and once the opening's fees are written. A balance raised is raised no further than that."""
+    from town.test_in_use import FAMILIES
+    from townsim.town import desks, gen, statement as ST
+    from townsim.town import pastlines
+    raised = 0
+    for seed in (1, 3, 7):
+        before = gen.generate(seed, FAMILIES)                           # without lane B
+        for s in (town(seed), opened(seed)):
+            for h in s.all("households"):
+                card = desks.everyday(s, h.id).cents
+                low = ST.lowest(ST.statement(s, h.id, ahead=13))
+                assert low >= round(card * 0.25), (seed, h.id, low, card)
+                drawn = len([t for t in before.ledger.transfers if t.src == ST.OPENING and t.dst == h.id])
+                more = [t for t in s.ledger.transfers if t.src == ST.OPENING and t.dst == h.id][drawn:]
+                assert all(t.t == 0 and t.memo == "opening balance" and t.cents % 1000 == 0 for t in more)
+                if more:
+                    raised += 1
+                    assert pastlines.fortnight_low(s, h.id) < card + 1000, (seed, h.id)
+    assert raised
+
+
+def test_n1_the_past_is_sized_after_the_raise_and_whitakers_rent_is_paid_on_the_opening_morning():
+    """N1. The weeks before add up to the balance raised; seed 1's Whitakers at 30 Oak Street, whose rent went to
+    arrears on day 0 at 93d9d02, pay it, and what they moved to their savings before is no more than they could spare."""
+    from townsim.town import obligations, statement as ST
+    s = opened(1)
+    h = next(x.id for x in s.all("households") if x.name.startswith("Whitaker household at"))
+    past = ST.past_lines(s, h)
+    assert sum(x.cents for x in past) == s.balance(h)
+    loop.run_day(s, scripted(), Keys("t"))
+    rent = next(o for o in s.where("obligations", payer=h) if o.kind == "rent")
+    assert not [d for d in s.where("dues", obligation=rent.id) if d.status in obligations.OWED]
+    assert s.balance(h) > 0
+
+
+def test_n3_the_first_fortnight_no_household_at_0_no_arrears_and_no_card_week_declined():
+    from townsim.town import desks, obligations
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        replier = scripted()
+        for _ in range(14):
+            loop.run_day(s, replier, Keys("t"))
+            assert all(s.balance(h.id) > 0 for h in s.all("households")), (seed, s.day)
+        for h in s.all("households"):
+            owed = [d for o in s.where("obligations", payer=h.id) for d in s.where("dues", obligation=o.id)
+                    if d.status in obligations.OWED]
+            assert not owed, (seed, h.id, owed)
+            card = desks.everyday(s, h.id)
+            short = [d.day for d in s.where("dues", obligation=card.id) if d.status in ("paid", "void")
+                     and d.paid < obligations.due_cents(s, card, d.day)]
+            assert not short, (seed, h.id, short)
+
+
+def test_n4_the_level_set_counts_the_subscription_the_household_has_at_the_opening():
+    from townsim.town import desks
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        subscribed = {sub.client for sub in s.all("subscriptions") if sub.fee_ob}
+        for h in s.all("households"):
+            b = desks.budget(s, h.id)
+            assert desks.everyday(s, h.id).cents == b.card and desks._level(s, h.id).base_cents == b.card
+            assert [o.cents for o in _saving(s, h.id)] == ([b.savings] if b.savings else []), (seed, h.id)
+        assert subscribed & {h.id for h in s.all("households")}
+
+
+def test_n5_a_savings_transfer_began_as_many_weeks_back_as_the_savings_hold():
+    import random
+    from townsim.town.acts import savings_of
+    weeks = set()
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for h in s.all("households"):
+            for ob in _saving(s, h.id):
+                n = random.Random(f"savings-held:{seed}:{h.id}").randint(20, 150)    # the weeks its savings hold
+                assert 20 <= n <= 150 and ob.since == ob.first - 7 * n, (seed, h.id, ob.since)
+                assert s.balance(savings_of(h.id)) >= n * ob.cents
+                weeks.add(n)
+    assert len(weeks) > 3

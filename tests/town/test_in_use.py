@@ -437,12 +437,22 @@ def test_fees_from_equals_past_fees_then_collections(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_open_moves_no_money(seed):
+    """Nothing the opening writes moves money. With its subscriptions written, a household's opening balance may be
+    raised, as opening balances are set, so that its first fortnight (fix round 3, N1) and its savings' weeks before
+    (R2) hold with the fee it now pays: that and nothing else (seed 21's Nolans, $30)."""
+    from townsim.town.statement import OPENING
     s = town(seed)
     accounts = {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()}
     transfers = list(s.ledger.transfers)
     in_use.open(s)
+    raised = s.ledger.transfers[len(transfers):]
+    assert s.ledger.transfers[:len(transfers)] == transfers
+    assert all(t.src == OPENING and t.t == 0 and t.memo == "opening balance" and t.dst.removeprefix("savings:")
+               in {h.id for h in s.all("households")} for t in raised), raised
+    for t in raised:
+        accounts[t.dst] = (accounts[t.dst][0] + t.cents, accounts[t.dst][1])
+        accounts[OPENING] = (accounts[OPENING][0] - t.cents, accounts[OPENING][1])
     assert {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()} == accounts
-    assert s.ledger.transfers == transfers
     assert not s.all("dues") or all(x.day >= 0 for x in s.all("dues"))
 
 
