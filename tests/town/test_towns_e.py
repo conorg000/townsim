@@ -123,7 +123,7 @@ def test_the_one_who_is_paid_is_told_what_a_stopped_agreement_is_as_the_payer_is
     _days(s, 15)
     late = sum(d.cents - d.paid for d in obligations.owed_dues(s, ob))
     head = (f"{ob} (club membership), paid to you by the {s.get('households', payer.id).name}, was stopped "
-            f"by them on {on} and recorded as a breach; {money(late)} of it remains owed to you.")
+            f"by them on {on}; {money(late)} of it remains owed to you.")
     text = _view(s, lender)
     assert ob in text, text                                 # the id the payee's own view lists
     for op in ("propose_end", "stop"):

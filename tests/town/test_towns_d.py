@@ -187,10 +187,10 @@ def test_a_stopped_or_breached_agreement_can_be_named_and_is_told_as_it_stands(s
     late = sum(d.cents - d.paid for d in obligations.owed_dues(s, ob))
     assert late >= 600
     out = do(s, debtor, "stop", id=ob)
-    assert out.msg == (f"Not done: {ob} was stopped by you on {on} and recorded as a breach; {money(late)} remains owed "
+    assert out.msg == (f"Not done: {ob} was stopped by you on {on}; {money(late)} remains owed "
                        f"on it and can be paid."), out.msg
     out = do(s, debtor, "propose_end", id=ob)
-    assert out.msg.startswith(f"Not done: {ob} was stopped by you on {on} and recorded as a breach;"), out.msg
+    assert out.msg.startswith(f"Not done: {ob} was stopped by you on {on};"), out.msg
     out = do(s, lender, "stop", id=ob)
     assert not out.ok and "nothing with the id" not in out.msg and ob in out.msg, out.msg
     text = _view(s, debtor)

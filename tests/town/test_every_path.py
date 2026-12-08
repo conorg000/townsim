@@ -1068,7 +1068,7 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
         _free_to_act(s, who, "what was stopped or has ended", 10.0)
     late = sum(d.cents - d.paid for d in obligations.owed_dues(s, agr))
     out = act(s, t.adult1, "stop", expect=False, step="stop what is breached", id=agr)
-    assert out.msg == (f"Not done: {agr} was stopped by you on {on} and recorded as a breach; {money(late)} remains "
+    assert out.msg == (f"Not done: {agr} was stopped by you on {on}; {money(late)} remains "
                        f"owed on it and can be paid."), out.msg
     act(s, t.adult1, "propose_end", expect=False, step="propose an end to what is breached", id=agr)
     out = act(s, lender, "stop", expect=False, step="stop what is owed to you", id=agr)
@@ -1201,7 +1201,7 @@ def test_what_the_second_paid_run_on_that_town_found(seed):
     for op in ("propose_end", "stop"):
         out = act(s, lender, op, expect=False, step=f"the payee's {op} on what the payer stopped", id=agr)
         assert out.msg.startswith(f"Not done: {agr} (club membership), paid to you by the {payer}, was stopped by them "
-                                  f"on {on} and recorded as a breach; {money(late)} of it remains owed to you."), out.msg
+                                  f"on {on}; {money(late)} of it remains owed to you."), out.msg
     assert s.get("obligations", ended).status == "finished"
     out = act(s, lender, "propose_end", expect=False, step="the payee's propose_end on what has ended", id=ended)
     assert out.msg.startswith(f"Not done: {ended} (lessons), paid to you by the {payer}, ended on "), out.msg

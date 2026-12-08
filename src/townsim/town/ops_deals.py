@@ -291,8 +291,10 @@ def _end_day(store: Store, ob) -> int | None:
     return days[0] - 1 if days else None
 
 
-def not_an_agreement(ob, stop: str = "stop", repay: str = "repay", dismiss: str = "dismiss", whose: str = "your") -> str:
-    """Why `ob` is not ended by proposing an end: what it is, and what ends it."""
+def not_an_agreement(ob, stop: str = "stop", repay: str = "repay", dismiss: str = "dismiss", whose: str = "your",
+                     store: Store | None = None) -> str:
+    """Why `ob` is not ended by proposing an end: what it is, and what ends it; with lane B (`store` given) without
+    saying how stopping it is recorded (wave 4, B5)."""
     if ob.cannot_stop == "living" and ob.payee == obligations.CARD:
         return "that is the household's own everyday spending by card, not an agreement with anyone; there is nothing to end."
     if ob.cannot_stop:
@@ -305,7 +307,8 @@ def not_an_agreement(ob, stop: str = "stop", repay: str = "repay", dismiss: str 
     if ob.kind == "wage":
         return f"{ob.id} is wages for a job, not an agreement; it ends with the job ({dismiss})."
     if ob.kind == "rent":
-        return f"{ob.id} is rent, not an agreement; {stop} stops paying it, which is recorded as a breach."
+        judged = "" if store is not None and core._lane_b(store) else ", which is recorded as a breach"
+        return f"{ob.id} is rent, not an agreement; {stop} stops paying it{judged}."
     return f"{ob.id} is a {ob.kind}, not an agreement."
 
 
@@ -318,7 +321,7 @@ def _ending(store: Store, act: Act) -> tuple[Any, str, str]:
     ob = store.get("obligations", ob_id)
     mine = [a for a in (ob.payer, ob.payee) if controls(store, act.principal, a)]
     if mine and ob.status == "active" and ob.kind != "agreement":
-        return None, "", not_an_agreement(ob)
+        return None, "", not_an_agreement(ob, store=store)
     if mine and ob.status != "active" and core._lane_b(store):
         return None, "", core.no_longer_in_force(store, ob, payee=ob.payer not in mine)
     if ob.kind != "agreement" or ob.status != "active" or not mine:

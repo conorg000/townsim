@@ -638,6 +638,8 @@ def agreements_list(store: Store, inst: Instance) -> str:
         if order:
             out += ["Supplier order (ordering_place_order changes it):"] + [f"  {x}" for x in order]
     for key, head in HEADINGS:
+        if key == "owed" and _lane_b(store):            # the bank's list records no breach (wave 4, B5)
+            head = head.replace(", which is recorded as a breach", "")
         mine = [ob for ob in rows if _group(store, inst, ob) == key]
         if mine:
             out += [head] + [f"  {agreement_line(store, ob, accounts)}" for ob in mine]
@@ -672,7 +674,7 @@ def _not_cancellable(store: Store, inst: Instance, tool: str, args: dict, cause:
                     f"({ob.memo}), not an agreement with anyone; it cannot be cancelled.", False, "refused", cause)
     if tool == "propose_termination" and ob.kind != "agreement":
         why = not_an_agreement(ob, stop="bank_cancel", repay="loan_repay", dismiss="payroll_end_employment",
-                               whose="the client's")
+                               whose="the client's", store=store)
         return Done(f"Not done: {why}", False, "refused", cause)
     return None
 

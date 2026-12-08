@@ -546,7 +546,7 @@ def _payer_named(store: Store, ob) -> str:
 
 def no_longer_in_force(store: Store, ob, payee: bool = False) -> str:
     """With lane B, what an obligation that is no longer active is, for the one who pays it (or with `payee` for the
-    one it is paid to, with who pays it): stopped and when (and recorded as a breach), ended, or repaid; and what
+    one it is paid to, with who pays it): stopped and when, ended, or repaid; and what
     remains owed on it, which can be paid."""
     from townsim.town import facts
     from townsim.town.clock import date_in
@@ -560,7 +560,8 @@ def no_longer_in_force(store: Store, ob, payee: bool = False) -> str:
         on = date_in(ob.stopped_on, store.day)
         head = (f"{paid_by} was stopped by them on {on}" if payee else f"{ob.id} was stopped by you on {on}")
         if ob.status == "breached":
-            head += " and recorded as a breach"
+            if not _lane_b(store):                       # a bank records no breach (wave 4, B5)
+                head += " and recorded as a breach"
             if not late:
                 day = obligations.next_instalment(store, ob)
                 if day is not None:
@@ -584,6 +585,8 @@ def _do_stop(store: Store, act: Act, cause: str) -> str:
         return other[1](store, act, cause)
     ob = store.get("obligations", act.args["id"])
     result = obligations.stop(store, ob.id, ob.payer, cause)
+    if result == "breach" and _lane_b(store):           # as a bank confirms it, with no judgment (wave 4, B5)
+        return f"Stopped: {memo_shown(ob.memo)} to {name_of(store, ob.payee)}; it is no longer taken from your account."
     if result == "breach" and ob.kind == "rent":
         return (f"That was your rent to {name_of(store, ob.payee)}. Stopping it is recorded as a breach. The rent "
                 f"stays owed each week and is no longer taken from your account.")

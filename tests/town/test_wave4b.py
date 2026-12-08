@@ -400,3 +400,46 @@ def test_b4c_the_assistants_bank_tool_gives_balance_lines_and_agreements_with_ne
     assert "projected" not in tool["function"]["description"]
     p = bills.holder(s, "h1")
     assert "Lowest point" in apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg     # people keep theirs
+
+
+# --- B5: results say what the system would say ---------------------------------------------------------------------
+
+def _rent(s):
+    ob = next(o for o in s.all("obligations") if o.kind == "rent" and o.status == "active" and s.has("households", o.payer))
+    return ob, bills.holder(s, ob.payer)
+
+
+def test_b5_stopping_the_rent_says_it_is_stopped_and_no_longer_taken_and_judges_nothing():
+    from townsim.town.acts import Act, apply_act
+    from townsim.town.obligations import name_of
+    from townsim.town.statement import memo
+    s = opened(3)
+    ob, p = _rent(s)
+    out = apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0)
+    assert out.ok
+    assert out.msg == f"Stopped: {memo(ob.memo)} to {name_of(s, ob.payee)}; it is no longer taken from your account."
+    assert s.get("obligations", ob.id).status == "breached"                    # what it is, the books still keep
+    again = apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0)
+    assert not again.ok and "breach" not in again.msg and "was stopped by you on" in again.msg, again.msg
+
+
+def test_b5_asking_to_end_the_rent_is_refused_without_a_judgment_and_the_assistants_list_has_none():
+    from townsim.town import seat_tools as ST
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    ob, p = _rent(s)
+    out = apply_act(s, Act(p, p, "propose_end", {"id": ob.id}), 0)
+    assert not out.ok and "rent, not an agreement" in out.msg and "breach" not in out.msg, out.msg
+    inst = _inst(s, "h1")
+    done = ST.run_tool(s, inst, "bank_list_agreements", {}, ST.Ctx(), 0)
+    assert done.ok and "breach" not in done.text, done.text
+
+
+def test_b5_without_lane_b_the_old_words_stay():
+    from town.test_in_use import FAMILIES
+    from townsim.town import gen
+    from townsim.town.acts import Act, apply_act
+    s = gen.generate(3, FAMILIES)
+    ob = next(o for o in s.all("obligations") if o.kind == "rent" and o.status == "active" and s.has("households", o.payer))
+    p = s.get("households", ob.payer).members[0]
+    assert "Stopping it is recorded as a breach." in apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0).msg
