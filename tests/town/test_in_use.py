@@ -538,7 +538,8 @@ def test_every_fixed_text_of_the_past_is_neutral():
     texts = [*in_use.WATCHING, in_use.ACTING_HOME, in_use.ACTING_HOME_FULL, in_use.ACTING_SHOP, in_use.ACTING_SHOP_FULL,
              in_use.ACTING_STAFF, in_use.LANDLORD, in_use.FIRM_ASKS, in_use.WIDEN_HOME, in_use.WIDEN_HOME_FULL,
              in_use.WIDEN_SHOP, in_use.WIDEN_SHOP_FULL, in_use.ASKED_HOME, in_use.ASKED_HOME_FULL, in_use.ASKED_SHOP,
-             in_use.ASKED_SHOP_FULL]
+             in_use.ASKED_SHOP_FULL, in_use.FIRM_ASKED, investment.ROUND, investment.READ, connections.READ_ONLY,
+             product.PAGE_B_LINES[-1], seat_tools.SEAT_TOOLS["clients_get"].description(None, None)]
     for text in texts:
         low = f" {text.lower()} "
         assert not [w for w in NEUTRAL_BANNED if w in low], text
