@@ -252,16 +252,24 @@ def guarded_view(store: Store, pid: str, build: Any) -> Any:
 
 
 def run_day(store: Store, replier: Replier, keys: Keys) -> DayReport:
-    """The routine, then everyone's view, every reply (asked as one batch, `ask_all`), and
+    """The routine, the desks' answers, then everyone's view, every reply (asked as one batch, `ask_all`), and
     each person's aims and acts in id order; then the day's talks (`talk.todays`, each held in turn, its acts numbered on
-    from everyone's); then each due instance's turn (`seat.run_seat`), which alone calls `ask_tools`; then the rules (`rules.run_rules`); then the close. A reply's `aims`, when it has them, are taken before
-    its acts. Acts past the eighth are not carried out, and the person is told how many. A
+    from everyone's); then each due instance's turn (`seat.run_seat`), which alone calls `ask_tools`; then the rules (`rules.run_rules`); then the close. With lane B the instances' turns come in the
+    morning instead, after the desks and before anyone's view, so that what came that morning reaches an assistant
+    before its client acts on it and the client's view that day shows what it did (wave 4, B1). A reply's `aims`,
+    when it has them, are taken before its acts. Acts past the eighth are not carried out, and the person is told how many. A
 person whose view cannot be built is not asked that day (`guarded_view`)."""
     morning = store.mark()
     routine(store)
-    from townsim.town import desks
+    from townsim.town import desks, lane_b
     desks.answer_day(store, replier, keys)
     day = store.day
+    n = 0
+    early: list = []
+    first = lane_b.installed(store)
+    if first:                                  # with lane B the instances run in the morning (wave 4, B1)
+        from townsim.town import seat
+        early, n = seat.run_seat(store, replier, keys, n)
     shown = []
     for pid in who_acts(store):
         built = guarded_view(store, pid, lambda: views.view(store, pid))
@@ -269,8 +277,7 @@ person whose view cannot be built is not asked that day (`guarded_view`)."""
             shown.append((pid, *built))
     pairs = [(keys.next(replier.model_for(pid), day, pid, "turn"), messages) for pid, messages, _ in shown]
     asked = [(key.text(), reply) for (key, _), reply in zip(pairs, ask_all(replier, pairs))]
-    turns = []
-    n = 0
+    turns = [t for st in early for t in st.talk_turns]
     for (pid, _, ids), (key, reply) in zip(shown, asked):
         parsed = parse_reply(reply.text)
         if parsed is None:
@@ -299,11 +306,14 @@ person whose view cannot be built is not asked that day (`guarded_view`)."""
         called += h.seat
         if h.talk:
             held.append(TalkHeld(h.talk, [t.key for t in h.turns]))
-    from townsim.town import seat              # the seat reads the operations' modules, which read this one
-    seated, n = seat.run_seat(store, replier, keys, n)
-    for st in seated:
-        turns += st.talk_turns
-    seated = called + seated                   # a call's turns came with its talk
+    if first:
+        seated = early + called                # the morning's runs, then the calls of the day's talks
+    else:
+        from townsim.town import seat          # the seat reads the operations' modules, which read this one
+        seated, n = seat.run_seat(store, replier, keys, n)
+        for st in seated:
+            turns += st.talk_turns
+        seated = called + seated               # a call's turns came with its talk
     from townsim.town import rules, tasks
     tasks.narrate_day(store, replier, keys)
     n = rules.run_rules(store, n)

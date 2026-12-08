@@ -332,7 +332,7 @@ def header_record(store: Store, inst) -> dict:
     news = [x for x in got if x.kind != "follow-up"]
     due = [x for x in got if x.kind == "follow-up"]
     left_out = max(0, len(news) - seat_texts.MOST_ITEMS)
-    out: dict = {"run": {"type": "daily", "date": iso(store.day), "time": "18:00",
+    out: dict = {"run": {"type": "daily", "date": iso(store.day), "time": "07:00" if seat_texts._lane_b(store) else "18:00",
                          "trigger": seat_texts.triggers(store, inst, got)},
                  "new_activity": [item_record(store, inst, x) for x in news[left_out:] + due]}
     if left_out:

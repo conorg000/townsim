@@ -1,6 +1,7 @@
 """The seat (design 5.2): each instance's run, one tool call at a time.
 
-After the day's talks, each active instance with something new has one run, in id order: a
+After the day's talks (with lane B, in the morning, after the routine and the desks and before anyone's view; wave
+4, B1), each active instance with something new has one run, in id order: a
 letter or notice to it; a letter, notice or request to its client that its connections let
 reach it; a follow-up falling today; its subscription today; or, with anything connected, its
 subscriber's weekly day. A run sends the system text, the run's header and the tools; each
@@ -67,7 +68,9 @@ def is_due(store: Store, inst) -> bool:
     if inst.status != "active":
         return False
     sub = store.get("subscriptions", inst.subscription)
-    return bool(items(store, inst)) or sub.day == store.day or weekly_day(store, inst)
+    from townsim.town.seat_texts import _lane_b, first_run
+    first = _lane_b(store) and first_run(store, inst)      # with lane B a new account's first run is the next morning
+    return bool(items(store, inst)) or sub.day == store.day or first or weekly_day(store, inst)
 
 
 def due(store: Store) -> list[str]:

@@ -26,6 +26,12 @@ from townsim.town.systems import ADULT, INTEGRATION, SYSTEM_OF, client_of, syste
 
 MOST_ITEMS = 40
 RUN_TIME = "6:00 pm"          # instances act after the people each day (design 4.5)
+MORNING_TIME = "7:00 am"      # with lane B they act in the morning, before the people (wave 4, B1)
+
+
+def run_time(store: Store) -> str:
+    """When an instance's daily run comes: in the morning with lane B, else after the people."""
+    return MORNING_TIME if _lane_b(store) else RUN_TIME
 
 
 def _cap(text: str) -> str:
@@ -230,7 +236,7 @@ def system_text(store: Store, inst: Instance) -> str:
         *integration_lines(store, inst),
         "",
         "How runs work:",
-        (f"- {starts}. There is one such run a day, at the end of the day." if _lane_b(store) else
+        (f"- {starts}. There is one such run a day, in the morning." if _lane_b(store) else
          f"- {starts}. There is at most one run a day, at the end of the day."),
         *([CALL_LINE] if _lane_b(store) else []),
         f"- Text written outside a tool call is not delivered to anyone. Email and calls go out as \"{inst.name}\".",
@@ -470,15 +476,25 @@ def items_between(store: Store, inst: Instance, days: int) -> str:
 def triggers(store: Store, inst: Instance, got: list[Item]) -> list[str]:
     """Why the run started: its account was created today, new activity, a follow-up, the weekly review."""
     out = []
-    if store.day == inst.made_on:
+    created = first_run(store, inst)
+    if created:
         out.append("account_created")
-    if any(x.kind != "follow-up" for x in got) and store.day != inst.made_on:
+    if any(x.kind != "follow-up" for x in got) and not created:
         out.append("new_activity")
     if any(x.kind == "follow-up" for x in got):
         out.append("followup")
     if weekly_day(store, inst):
         out.append("weekly_review")
     return out or ["new_activity"]
+
+
+def first_run(store: Store, inst: Instance) -> bool:
+    """Whether this is the run that follows the account's creation: on the day it was made; with lane B, whose runs
+    come in the morning, the first run it has, on the morning after (wave 4, B1)."""
+    if _lane_b(store):
+        return inst.made_on in (store.day - 1, store.day) and not any(
+            r.day >= inst.made_on for r in store.where("runlogs", instance=inst.id))
+    return store.day == inst.made_on
 
 
 def followup_line(store: Store, r) -> str:
@@ -494,7 +510,8 @@ def morning(store: Store, inst: Instance) -> tuple[str, list[str]]:
     due = [x for x in got if x.kind == "follow-up"]
     left_out = max(0, len(news) - MOST_ITEMS)
     shown = news[left_out:] + due
-    lines = [f"Run: daily · {seat_ids.day(store.day)}, {RUN_TIME} · trigger: {', '.join(triggers(store, inst, got))}", ""]
+    lines = [f"Run: daily · {seat_ids.day(store.day)}, {run_time(store)} · trigger: {', '.join(triggers(store, inst, got))}",
+             ""]
     if shown:
         lines.append(f"New activity ({len(news) + len(due)}):")
         if left_out:
@@ -523,7 +540,8 @@ def call_header(store: Store, inst: Instance, tk: str) -> str:
     """The first message of the run of a call from the client (lane B): the call and who made it, what they said,
     then the memory file, the saved files and the scheduled follow-ups as a daily run has them."""
     t = store.get("talks", tk)
-    lines = [f"Run: call · {seat_ids.day(store.day)}, {RUN_TIME} · trigger: incoming_call", "",
+    when = f"{seat_ids.day(store.day)}" if _lane_b(store) else f"{seat_ids.day(store.day)}, {RUN_TIME}"   # a call comes in the day
+    lines = [f"Run: call · {when} · trigger: incoming_call", "",
              f"Incoming call ({seat_ids.display(store, tk)}) from {_who(store, t.a)}:"] + _indent(t.opening)
     daily = morning(store, inst)[0].split("\n")
     at = next(i for i, x in enumerate(daily) if x.startswith("Memory file"))
