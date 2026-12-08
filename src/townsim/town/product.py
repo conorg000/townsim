@@ -655,9 +655,11 @@ def fees_received(store: Store, pr: Product, since: int | None = None) -> int:
 
 
 def fees_four_weeks(store: Store, pr: Product) -> int:
-    """The fees collected into the firm in the last four weeks: the 28 days to today, so that letters four weeks
-    apart count each fee once."""
-    return fees_received(store, pr, store.day - 27)
+    """The fees collected into the firm in the rolling four weeks (`runlog.window`: the 28 days to the end of
+    yesterday), so that letters four weeks apart count each fee once and every reader on a day reads the same sum."""
+    from townsim.town.runlog import window
+    lo, hi = window(store.day)
+    return fees_received(store, pr, lo) - fees_received(store, pr, hi + 1)
 
 
 def client_line(store: Store, pr: Product, sub: Subscription) -> str:

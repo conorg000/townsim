@@ -377,7 +377,7 @@ def test_investor_writes_every_fourth_week():
     key = d.calls[0][0]
     assert key.actor == f"desk-{INVESTOR}" and key.ref == f"w{(launched + 28) // 7 + 1}"
     m = [m for m in s.all("messages") if m.sender == INVESTOR][0]
-    assert m.to == "p11" and m.org == "org13" and "clients now" in d.calls[0][1][1]["content"]
+    assert m.to == "p11" and m.org == "org13" and "Your records, as of today" in d.calls[0][1][1]["content"]
 
 
 def test_instance_can_email_desk_and_read_reply():

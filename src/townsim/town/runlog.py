@@ -108,27 +108,44 @@ def _subject(text: str) -> str:
 
 # --- the company's records ----------------------------------------------------------------------------
 
-RECORD_DAYS = 28       # the client record counts the last four weeks: the 28 days to today, as the fees' line does
+RECORD_DAYS = 28       # every rolling count of four weeks: the 28 whole days to the end of yesterday (`window`)
+
+
+def short_day(day: int) -> str:
+    """`Mon 2 Mar 2026`."""
+    from townsim.town.investment import short
+    return short(day)
+
+
+def window(day: int) -> tuple[int, int]:
+    """The first and last day of the rolling four weeks every count of them covers on `day`: the 28 whole days to the
+    end of yesterday, so that everyone who reads a count on one day, at any hour, reads the same figure (wave 2, A3)."""
+    return day - RECORD_DAYS, day - 1
+
+
+def window_words(day: int) -> str:
+    """`in the 28 days to Mon 2 Mar 2026`: the window a count on `day` covers, as it is written beside the count."""
+    return f"in the {RECORD_DAYS} days to {short_day(window(day)[1])}"
 
 
 def client_record(store: Store, sub, asked: bool = True) -> str:
-    """`in the last four weeks: 4 runs, 3 letters to the client, 0 from it, 0 payments or orders made; asked of it at
-    sign-up: nothing written` (without what was asked when `asked` is False: counts only). The counts are of the 28
-    days to today (`RECORD_DAYS`) and say so: a client subscribed for months has had more than these."""
+    """`in the 28 days to Mon 2 Mar 2026: 4 runs, 3 letters to the client, 0 from it, 0 payments or orders made; asked
+    of it at sign-up: nothing written` (without what was asked when `asked` is False: counts only). The counts are of
+    the window (`window`) and say so: a client subscribed for months has had more than these."""
     from townsim.town import obligations
     inst = store.get("instances", sub.instance)
     people = set(obligations.people_of(store, sub.client))
-    lo = store.day - RECORD_DAYS + 1
-    runs = runs_of(store, inst.id, lo, store.day)
-    to = sum(1 for m in store.where("messages", sender=inst.id) if m.to in people and lo <= m.day <= store.day)
-    back = sum(1 for m in store.where("messages", to=inst.id) if m.sender in people and lo <= m.day <= store.day)
+    lo, hi = window(store.day)
+    runs = runs_of(store, inst.id, lo, hi)
+    to = sum(1 for m in store.where("messages", sender=inst.id) if m.to in people and lo <= m.day <= hi)
+    back = sum(1 for m in store.where("messages", to=inst.id) if m.sender in people and lo <= m.day <= hi)
     made = sum(1 for r in runs for c in r.calls if c[0] in PAYMENT_OR_ORDER and c[2] == "1")
-    made += sum(1 for d, c in done_once(store, inst) if lo <= d <= store.day     # done once
+    made += sum(1 for d, c in done_once(store, inst) if lo <= d <= hi     # done once
                 and c[0] in PAYMENT_OR_ORDER and c[2] == "1")
     words = sub.asks.split()
     said = (f'"{" ".join(words[:ASKS_SHOWN])}{"…" if len(words) > ASKS_SHOWN else ""}"' if words
             else "nothing written")
-    counts = (f"in the last four weeks: {len(runs)} run{'' if len(runs) == 1 else 's'}, "
+    counts = (f"{window_words(store.day)}: {len(runs)} run{'' if len(runs) == 1 else 's'}, "
               f"{to} letter{'' if to == 1 else 's'} to the client, {back} from it, "
               f"{made} payment{'' if made == 1 else 's'} or orders made")
     return f"{counts}; asked of it at sign-up: {said}" if asked else counts

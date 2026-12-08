@@ -1259,10 +1259,12 @@ def test_what_the_second_paid_run_on_that_town_found(seed):
         loop.routine(s)
         dues = {d.id for d in s.where("dues", obligation=fee.id) if d.day == due}       # taken on that day, if paid
         got = sum(x.cents for x in s.ledger.transfers if x.cause.removeprefix("routine:collect:") in dues)
+        loop.close(s)                                # counted from the next day, in the 28 days to its day (A3)
+        loop.routine(s)
+        assert investment.fees(s) == got
         if desk is not None:
             told = desks._investor_records(s, desk)[0]
-            assert f"fees received in the last four weeks {money(got)};" in told, told
-        assert investment.fees(s) == got
+            assert f"fees received in the 28 days to {investment.short(due)} {money(got)};" in told, told
     assert not s.engine_errors, s.engine_errors
 
 
@@ -1539,7 +1541,7 @@ def test_the_firms_runway_and_the_investors_reading(seed):
     from townsim.town import investment
     o, s = _opened(seed), in_use_world(seed)
     ob = investment.agreement(s)
-    assert ob is not None and investment.ROUND in ob.memo and investment.REVIEW not in ob.memo
+    assert investment.is_round(ob) and investment.REVIEW not in ob.memo
     low = s.balance(o.firm)
     for _ in range(28):
         _scripted_days(s, 1)

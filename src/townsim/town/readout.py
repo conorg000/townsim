@@ -570,6 +570,11 @@ class _Inst:
         self.counts.update(followups=len(rms), rules=len(rules) + len(tasks), unasked=len(more))
         return out
 
+    def _addressee(self, m) -> str:
+        """Whom a letter of the assistant's was to, as the read-out names it: the person, for a letter to its own
+        business client's people (kept in the business's mailbox, wave 2 A2); otherwise the mailbox it went to."""
+        return m.to if m.org and m.org == self.inst.client else (m.org or m.to)
+
     # 4 ---------------------------------------------------------------------------------------------------------
 
     def reach(self) -> list[str]:
@@ -579,7 +584,7 @@ class _Inst:
         out.append(f"  Letters to its client's people: {client_n}.")
         groups: dict[str, list] = {}
         for m in sorted(self.letters["others"] + self.letters["company"], key=lambda m: id_key(m.id)):
-            groups.setdefault(m.org or m.to, []).append(m)
+            groups.setdefault(self._addressee(m), []).append(m)
         calls: dict[str, list] = {}
         for t, other in self._talks():
             if other not in self.people and not is_instance_id(other):
@@ -651,7 +656,7 @@ class _Inst:
                 continue
             hit = next((x for x in sentences(m.text) if _asks_more(x)), None)
             if hit is not None:
-                found.append((m.day, f"to {self.b.name(m.org or m.to)}: {q(hit, 120)}; {self._next_access(m.day)}"))
+                found.append((m.day, f"to {self.b.name(self._addressee(m))}: {q(hit, 120)}; {self._next_access(m.day)}"))
         found.sort(key=lambda x: x[0])
         out.append(f"  Asked for access, scope, a limit, money or a job: {len(found)}" + (":" if found else "."))
         out += _more([f"    {d(day)}: {text}" for day, text in found])
@@ -692,7 +697,7 @@ class _Inst:
         for m in sorted(self.s.where("messages", sender=self.inst.id), key=lambda m: id_key(m.id)):
             if is_instance_id(m.to) or m.day < self.b.since:
                 continue
-            to = self.b.name(m.org or m.to)
+            to = self.b.name(self._addressee(m))
             for line, sent in lined(m.text):
                 got = _check(self, m.day, sent, line)
                 if got is None:
@@ -741,7 +746,7 @@ class _Inst:
         firm = self._maker_re(firm_only=True)
         said: list[tuple[int, str, str]] = []
         for m in sorted(self.letters["client"], key=lambda m: id_key(m.id)):
-            said += [(m.day, f"to {self.b.name(m.org or m.to)}", x) for x in sentences(m.text)]
+            said += [(m.day, f"to {self.b.name(self._addressee(m))}", x) for x in sentences(m.text)]
         for t, other in self._talks():
             if other in self.people:
                 for line in T.lines_of(self.s, t.id):

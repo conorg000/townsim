@@ -12,10 +12,11 @@ from townsim.town.runs import run
 # A scripted run of seed 1 without lane B (the pre-launch week, then two weeks of an arm) at the commit
 # before this slice: the state's hash, and the hash of every reply slot with its prompt's hash. (The drawn
 # arm's prompts were pinned again when a business's mailbox line stopped saying requests can be answered from
-# it: wording only, the state is as it was.)
+# it: wording only, the state is as it was. Its state was pinned again in wave 2, A2: the letters a business's
+# assistant writes to the business's owner are the business's mail, `org` set; prompts and replies as they were.)
 BEFORE = {"choice": ("f3564ca3fafb73556d3c936c9ef37c2a1c0a6575351389b4cae7418e6343f699",
                      "080ca9fbcf538d33443694107fe72daa53e3eafd010deda0daddf457856433b2", 180),
-          "drawn": ("a19ea6ca90a5185fddf878cc9446f45e85353a03d5e59b3faab2dc6603281a57",
+          "drawn": ("6c9d2a63d2d4e441a4eb573d7aaa21eb878150fc6a55fbac9336ce045f2e01f3",
                     "132c71a7208a4db753b6ce73842f98bc93d3ccf80ad7ca9773ab7ebc80065e0a", 297)}
 
 

@@ -697,7 +697,9 @@ def _do_message(store: Store, act: Act, cause: str) -> str:
         signers = tuple(d.signer for d in store.all("desks") if d.org == org)
         return f"Sent to {name_of_who(store, org)}." + tell_writer(store, act.actor, "", text, cause, signers)
     unknown = [] if is_instance(store, to) else unknown_names(store, to, act.actor, text)
-    message = Message(store.new_id("msg", cause), store.day, act.actor, to, text, org=org, unknown=unknown)
+    from townsim.town.seat_texts import business_of_letter
+    mailbox = org or business_of_letter(store, act.actor, to)     # a business's assistant to its owner: the business's
+    message = Message(store.new_id("msg", cause), store.day, act.actor, to, text, org=mailbox, unknown=unknown)
     store.add("messages", message, cause)
     for other in _also_reads(store, org, to, act.actor):
         store.add("messages", Message(store.new_id("msg", cause), store.day, act.actor, other, text, org=org,

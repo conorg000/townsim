@@ -223,10 +223,12 @@ def test_the_investor_counts_each_fee_once_across_letters_four_weeks_apart(seed)
     connections.make(s, adults(s, home)[0], s.get("instances", iid), f"account:{home}", "limit", 10000, "routine:t")
     ob = s.get("obligations", product.subscription_of(s, home).fee_ob)
     d = next(x for x in s.all("desks") if x.kind == "investor")
-    fee = f"fees received in the last four weeks {obligations.money(ob.cents)};"
     from townsim.town import loop
     for due in (ob.first, ob.first + 28):
         _days(s, due - s.day)
-        loop.routine(s)                                # the fee is taken on its day, and a letter written that day
+        loop.routine(s)                                # the fee is taken on its day
+        loop.close(s)
+        loop.routine(s)                                # and counted from the next, in the 28 days to its day (A3)
+        fee = f"fees received in the 28 days to {investment.short(due)} {obligations.money(ob.cents)};"
         assert fee in desks._investor_records(s, d)[0], desks._investor_records(s, d)
         assert investment.fees(s) == ob.cents

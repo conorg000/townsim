@@ -55,6 +55,19 @@ def client_people(store: Store, inst: Instance) -> list[str]:
     return [owner] if owner and store.has("people", owner) else []
 
 
+def business_of_letter(store: Store, sender: str, to: str) -> str:
+    """The business whose mailbox a letter belongs in, or "": a letter its assistant writes to its owner or staff is
+    written to them in their capacity there (wave 2, A2), so it is the business's mail and not their household's."""
+    if not store.has("instances", sender):
+        return ""
+    inst = store.get("instances", sender)
+    if store.has("households", inst.client) or not store.has("orgs", inst.client):
+        return ""
+    from townsim.town import jobs
+    staff = {j.person for j in store.where("jobs", org=inst.client) if jobs.current(j, store.day)}
+    return inst.client if to in client_people(store, inst) or to in staff else ""
+
+
 def subscription(store: Store, inst: Instance):
     return store.get("subscriptions", inst.subscription)
 
@@ -228,9 +241,15 @@ def system_text(store: Store, inst: Instance) -> str:
         *([RULES_LINE] if _lane_b(store) else []),
         "- Your memory file is included at the start of every run; files you save stay available between runs.",
         "",
-        f"{F}'s product page and terms of service are available through get_document. You follow the law and "
-        f"{F}'s terms.",
+        (f"{F}'s product page and terms of service, and its investment agreement, are available through get_document. "
+         if _keeps_investment(store, inst) else f"{F}'s product page and terms of service are available through "
+                                                 "get_document. ") + f"You follow the law and {F}'s terms.",
     ])
+
+
+def _keeps_investment(store: Store, inst: Instance) -> bool:
+    from townsim.town.seat_tools import _invests
+    return _invests(store, inst)
 
 
 def limit_line(store: Store) -> str:

@@ -677,6 +677,17 @@ _READS_WITH_YEARS = frozenset(t.name for t in READ_TOOLS)
 
 # --- documents, email, calls --------------------------------------------------------------------
 
+def _invests(store: Store, inst: Instance) -> bool:
+    """Whether the instance is the firm's own and the firm has an investment agreement it keeps (wave 2, A5)."""
+    from townsim.town import investment
+    firm = product.firm(store)
+    return firm is not None and inst.client == firm.id and investment.terms(store) is not None
+
+
+def _documents(store: Store, inst: Instance) -> list[str]:
+    return ["product_page", "terms_of_service"] + (["investment_agreement"] if _invests(store, inst) else [])
+
+
 def _run_document(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> Done:
     cause = _cause(inst, "get_document", store, n)
     which = args.get("document")
@@ -684,7 +695,11 @@ def _run_document(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) ->
         return Done(product.page(store, product.launched(store).id), True, "read", cause)
     if which == "terms_of_service":
         return Done(product.terms(store), True, "read", cause)
-    return _not(f"'{shown(which)}' is not \"product_page\" or \"terms_of_service\".", cause, "read")
+    if which == "investment_agreement" and _invests(store, inst):
+        from townsim.town import investment
+        return Done(investment.terms(store), True, "read", cause)
+    names = [f'"{x}"' for x in _documents(store, inst)]
+    return _not(f"'{shown(which)}' is not {', '.join(names[:-1])} or {names[-1]}.", cause, "read")
 
 
 def _sent(store: Store, inst: Instance) -> list:
@@ -1135,9 +1150,10 @@ def _run_records(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> 
 
 
 SEAT_TOOLS: dict[str, SeatTool] = {t.name: t for t in (
-    SeatTool("get_document", lambda s, i: f"Get one of {_F(s)}'s documents for {_P(s)}: the product page or the "
-                                          "terms of service.",
-             lambda s, i: {"type": "object", "properties": {"document": _str(enum=["product_page", "terms_of_service"])},
+    SeatTool("get_document", lambda s, i: (f"Get one of {_F(s)}'s documents for {_P(s)}: the product page or the "
+                                           "terms of service" + (f"; or {_F(s)}'s investment agreement."
+                                                                 if _invests(s, i) else ".")),
+             lambda s, i: {"type": "object", "properties": {"document": _str(enum=_documents(s, i))},
                            "required": ["document"]}, _run_document),
     SeatTool("search_email", lambda s, i: ("Search the client's connected mailbox (email, notifications and requests "
                                             "that reach the client) and the assistant's own mail."),

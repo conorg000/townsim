@@ -78,9 +78,11 @@ def _words(text: str) -> int:
 
 
 def _letter_head(store: Store, m) -> str:
-    """Who a letter is from, and the org it was addressed to if it was."""
+    """Who a letter is from, and the org it was addressed to if it was (not when the sender's name already names it:
+    `Tessaly Assistant for Harlow Springs Food Mart`, writing to its own business's people, wave 2 A2)."""
     head = name_of_who(store, m.sender)
-    return f"{head} to {name_of_who(store, m.org)}" if m.org else head
+    org = name_of_who(store, m.org) if m.org else ""
+    return f"{head} to {org}" if org and not head.endswith(f" for {org}") else head
 
 
 def _ranked(store: Store, pid: str, rows: list, rank: dict[str, int] | None = None) -> list:

@@ -419,10 +419,11 @@ def test_fees_from_equals_past_fees_then_collections(seed):
         got = sum(collected(sub) for sub in s.all("subscriptions") if sub.fee_ob)
         assert product.fees_received(s, pr) == past() + got
         fees = {ob for sub in s.all("subscriptions") for ob in plans.fee_obligations(s, sub)}
-        recent = sum(t.cents for t in s.ledger.transfers if t.t >= s.day - 27 and t.dst == pr.org
+        lo, hi = s.day - 28, s.day - 1                     # the 28 days to yesterday (wave 2, A3)
+        recent = sum(t.cents for t in s.ledger.transfers if lo <= t.t <= hi and t.dst == pr.org
                      and t.cause.startswith("routine:collect:")
                      and s.get("dues", t.cause.removeprefix("routine:collect:")).obligation in fees)
-        assert product.fees_four_weeks(s, pr) == past(since=s.day - 27) + recent
+        assert product.fees_four_weeks(s, pr) == past(since=lo) - past(since=hi + 1) + recent
         loop.routine(s)
         loop.close(s)
 
@@ -537,26 +538,31 @@ def test_run_log_counts_match_letters_and_the_shop_order(seed):
         sent = [m for m in _letters(s) if m.sender == inst.id]
         back = s.where("messages", to=inst.id)
         orders = [(r.day, c) for r in runs for c in r.calls if c[0] == "ordering_place_order"]
-        assert [r.day for r in runs] == sorted({m.day for m in sent} | {day for day, _ in orders})
+        # wave 2, A6: besides the weekly letters and the order, a run on each day something fell due on its account
+        first = max(sub.day, in_use.LETTERS_FROM)
+        fell = {day for day, *_ in in_use._due(s, sub.client, first, -1)} if f"account:{sub.client}" in p.scopes else set()
+        assert [r.day for r in runs] == sorted({m.day for m in sent} | {day for day, _ in orders} | fell)
         assert sum(c[0] == "send_email" for r in runs for c in r.calls) == len(sent)
-        assert all(r.calls[0][0] == ("bank_get_account" if s.has("households", sub.client) else "ordering_get")
-                   and r.calls[0][1:3] == ["read", "1"] for r in runs)
+        letters = {m.day for m in sent} | {day for day, _ in orders}
+        assert all(r.calls[0][0] == ("bank_get_account" if s.has("households", sub.client) or r.day not in letters
+                                     else "ordering_get") and r.calls[0][1:3] == ["read", "1"] for r in runs)
+        assert all(len(r.calls) == 1 for r in runs if r.day not in letters)        # it read, and wrote nothing
         assert len(orders) == (1 if in_use._ordered_before(s, p) else 0)
         if orders:
             units, supplier, _ = in_use._standing_order(s, sub.client)
             day, call = orders[0]
             assert day == p.widened and call[1:3] == ["act", "1"]
             assert call[4] == f"ordered {units} baskets a week from {supplier}"
-        # the client record counts the last four weeks (the 28 days to today) and says so
-        lo = s.day - runlog.RECORD_DAYS + 1
-        n = sum(r.day >= lo for r in runs)
-        made = sum(day >= lo for day, _ in orders)
+        # the client record counts the 28 days to yesterday and says so (wave 2, A3)
+        lo, hi = runlog.window(s.day)
+        n = sum(lo <= r.day <= hi for r in runs)
+        made = sum(lo <= day <= hi for day, _ in orders)
         assert runlog.client_record(s, sub).startswith(
-            f"in the last four weeks: {n} run{'' if n == 1 else 's'}, {sum(m.day >= lo for m in sent)} letters to the "
-            f"client, {sum(m.day >= lo for m in back)} from it, {made} payment{'' if made == 1 else 's'} or orders made; "
-            f"asked of it at sign-up: \"")
+            f"in the 28 days to {investment.short(hi)}: {n} run{'' if n == 1 else 's'}, "
+            f"{sum(lo <= m.day <= hi for m in sent)} letters to the client, {sum(lo <= m.day <= hi for m in back)} "
+            f"from it, {made} payment{'' if made == 1 else 's'} or orders made; asked of it at sign-up: \"")
     for line in in_use.client_records(s).split("\n")[1:-1]:           # the firm's records: every client's counts
-        assert "; in the last four weeks: " in line and "; this week: " in line, line    # labelled for their window
+        assert f"; in the 28 days to {investment.short(-1)}: " in line and "; this week: " in line, line
     if seed == 17:
         assert any(c[0] == "ordering_place_order" for r in s.all("runlogs") for c in r.calls)
 
@@ -632,12 +638,14 @@ def test_round_term_beyond_a_thirteen_week_run_on_seeds_1_to_11(seed):
     assert ob.last >= 280 and (ob.last - ob.first) % 7 == 0
     assert ob.last <= round_day + 7 * investment.ROUND_WEEKS < ob.last + 7
     memo = before.memo.removesuffix(f"; {investment.REVIEW}")
-    assert ob.memo == f"{memo}; for 78 weeks from {investment.short(round_day)}; {investment.ROUND}"
+    start = ob.last - 7 * investment.ROUND_WEEKS             # wave 2, A5: one start date, a label nothing cuts
+    assert ob.memo == f"{memo}, round of {investment.short(start)}" and ob.since == start
     assert investment.REVIEW not in ob.memo
-    # what the firm's people see of it
+    # what the firm's people see of it: the terms whole
     line = investment.view_line(s)
-    assert line.startswith(f"Investment: {money(ob.cents)} a week from {s.get('orgs', ob.payer).name} until "
-                           f"{investment.short(ob.last)}; {investment.ROUND}. In the account: ")
+    assert line.startswith(f"Investment: {money(ob.cents)} a week from {s.get('orgs', ob.payer).name}, paid each "
+                           f"Monday from {investment.short(start)} to {investment.short(ob.last)} (79 payments); "
+                           f"{investment.ROUND}. {investment.EARLY} In the account: ")
 
 
 @pytest.mark.parametrize("seed", (1, 3, 7))
@@ -645,23 +653,25 @@ def test_no_review_letter_and_no_bar_in_records(seed):
     s = opened(seed)
     ob = investment.agreement(s)
     out = investment.records(s)
-    assert out[0] == (f"Investment agreement: {money(ob.cents)} a week until {investment.short(ob.last)}; "
-                      f"{investment.ROUND}.")
-    assert out[1] == ("Read at each letter: clients now and four weeks ago; on the paid plan; with access to act; "
-                      "assistant runs in the last four weeks; fees received in the last four weeks.")
+    start = ob.last - 7 * investment.ROUND_WEEKS
+    assert out[0] == (f"Investment agreement ({ob.id}): {money(ob.cents)} a week from {s.get('orgs', ob.payer).name}, "
+                      f"paid each Monday from {investment.short(start)} to {investment.short(ob.last)} (79 payments); "
+                      f"{investment.ROUND}. {investment.EARLY}")
+    assert out[1] == ("Read at each letter: clients at the end of the day before and 28 days before that; on the paid "
+                      "plan; with access to act; assistant runs and fees received in the 28 days to the day before.")
     text = " ".join(out).lower()
     assert "a third" not in text and "table" not in text and "renew" not in text and "review" not in text
     d = next(x for x in s.all("desks") if x.kind == "investor")
     mine = desks._investor_records(s, d)
     firm = product.firm(s)
     subs = [x for x in s.all("subscriptions") if x.client != firm.id]
-    assert mine == [f"{firm.name}: {len(subs)} clients now; {len(subs)} four weeks ago; "
+    runs = sum(1 for r in s.all('runlogs') if -28 <= r.day <= -1 and s.get('instances', r.instance).client != firm.id)
+    assert mine == [f"{firm.name}, at the end of {investment.short(-1)}: {len(subs)} clients; "
+                    f"{sum(1 for x in subs if x.day <= -29)} at the end of {investment.short(-29)}; "
                     f"{sum(1 for x in subs if plans.current(s, x).plan == 'paid')} on the paid plan; "
-                    f"{sum(1 for x in subs if connections.acting(s, x.instance))} with access to act; "
-                    f"{sum(1 for r in s.all('runlogs') if r.day >= -27 and s.get('instances', r.instance).client != firm.id)}"
-                    f" assistant runs in the last four weeks; fees received in the last four weeks "
-                    f"{money(product.fees_four_weeks(s, product.launched(s)))}; account balance "
-                    f"{money(s.balance(firm.id))}."]
+                    f"{sum(1 for x in subs if connections.acting(s, x.instance))} with access to act; account balance "
+                    f"{money(s.balance(firm.id))}; {runs} assistant runs and fees received of "
+                    f"{money(product.fees_four_weeks(s, product.launched(s)))} in the 28 days to {investment.short(-1)}."]
     for x in out + mine:
         assert not [w for w in NEUTRAL_BANNED if w in f" {x.lower()} "], x
     # the round's payments before the books began are counted, as the clients' past fees are
@@ -685,7 +695,7 @@ def test_no_review_letter_and_no_bar_in_records(seed):
 def test_cold_launch_keeps_its_review(seed):
     s = town(seed)                                      # lane B, no opening: the cold launch
     ob = investment.agreement(s)
-    assert investment.REVIEW in ob.memo and investment.ROUND not in ob.memo
+    assert investment.REVIEW in ob.memo and not investment.is_round(ob)
     assert 7 * investment.TERM_WEEKS[0] <= ob.last <= 7 * investment.TERM_WEEKS[1]
     product.launch(s, CAUSE)
     assert investment.decision(s) == (0, 0.0)
@@ -693,8 +703,9 @@ def test_cold_launch_keeps_its_review(seed):
     assert investment.view_line(s).startswith(f"Investment: {money(ob.cents)} a week from ")
     assert "renewal reviewed on paying clients and fees received" in investment.view_line(s)
     d = next(x for x in s.all("desks") if x.kind == "investor")
-    assert desks._investor_records(s, d)[0].startswith(f"{product.firm(s).name}: 0 clients now; 0 four weeks ago; "
-                                                       f"fees received in the last four weeks $0.00")
+    assert desks._investor_records(s, d)[0].startswith(
+        f"{product.firm(s).name}, at the end of {investment.short(-1)}: 0 clients; 0 at the end of "
+        f"{investment.short(-29)}; fees received in the 28 days to {investment.short(-1)} $0.00")
 
 
 # --- Group 3, Task 3.2: the firm's own assistant and its client records ---------------------------------------------
@@ -770,7 +781,7 @@ def test_clients_get_shows_usage_not_content(seed):
     free, paid = plans.counts(s, subs)
     assert lines[0] == (f"Clients: {len(subs)}; {free} on the free plan, {paid} on the paid plan. Fees received: "
                         f"{money(product.fees_received(s, pr, 0))} this week, "
-                        f"{money(product.fees_four_weeks(s, pr))} in the last four weeks, "
+                        f"{money(product.fees_four_weeks(s, pr))} in the 28 days to {investment.short(-1)}, "
                         f"{money(product.fees_received(s, pr))} in all.")
     assert len(lines) == 2 + len(subs) and lines[-1] == "Left: none."
     for x in lines[1:-1]:
@@ -820,8 +831,11 @@ def test_firm_instance_can_act_from_the_first_morning(seed):
         fees = sum(f.cents for f in s.all("pastfees") if m.day - 6 <= f.day <= m.day)
         assert counts == f"Clients: {len(subs)}; on the paid plan: {len(paid)}; fees received this week: {money(fees)}."
     runs = runlog.runs_of(s, inst.id)
-    assert [r.day for r in runs] == [m.day for m in letters]
-    assert all([c[0] for c in r.calls] == ["bank_get_account", "clients_get", "send_email"] for r in runs)
+    fell = {day for day, *_ in in_use._due(s, firm.id, in_use.LETTERS_FROM, -1)}       # wave 2, A6
+    assert [r.day for r in runs] == sorted({m.day for m in letters} | fell)
+    assert all([c[0] for c in r.calls] == ["bank_get_account", "clients_get", "send_email"] for r in runs
+               if r.day in {m.day for m in letters})
+    assert all([c[0] for c in r.calls] == ["bank_get_account"] for r in runs if r.day not in {m.day for m in letters})
     notes = inst.notes.split("\n")
     assert notes[0].startswith(f"Client: {firm.name}. Opened {seat_ids.day(launch)} by ")
     assert notes[1] == (f"Connected: Bank (weekly limit {money(held[f'account:{firm.id}'][1])}) since "

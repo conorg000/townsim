@@ -29,8 +29,10 @@ REVIEW = "renewal to be reviewed on paying clients and fees received"
 # realism review's finding 4); 18 months is the middle, a judgement. No table and no bar: `review` never fires.
 ROUND_WEEKS = 78
 ROUND = "the next round to be discussed on clients, use and fees received"
-READ = ("Read at each letter: clients now and four weeks ago; on the paid plan; with access to act; assistant runs "
-        "in the last four weeks; fees received in the last four weeks.")
+ROUND_MARK = ", round of "          # the memo of a round: `investment from X, round of Mon 4 Aug 2025` (`is_round`)
+EARLY = "It sets no terms for ending it early; payments made are not repaid."
+READ = ("Read at each letter: clients at the end of the day before and 28 days before that; on the paid plan; with "
+        "access to act; assistant runs and fees received in the 28 days to the day before.")
 CAUSE = "routine:investment"
 
 
@@ -67,19 +69,26 @@ def term(store: Store, cause: str) -> None:
     store.set("obligations", ob.id, cause, last=last, memo=f"{ob.memo}; {REVIEW}")
 
 
+def is_round(ob) -> bool:
+    """Whether the agreement is a round of the opening in use (`round`)."""
+    return ob is not None and ROUND_MARK in ob.memo
+
+
 def round(store: Store, round_day: int, cause: str) -> None:
     """The opening in use: the agreement as a round agreed on `round_day` (before the launch), paid weekly to its
     last payment day on or before `ROUND_WEEKS` weeks from that day, the next round to be discussed on clients, use
-    and fees received, in place of the review `term` wrote. The weekly amount is unchanged."""
+    and fees received, in place of the review `term` wrote. The weekly amount is unchanged. It began with its first
+    payment (`since`, the one start date every reader sees), and its memo is a label no statement cuts; its terms
+    are read whole in `terms`."""
     ob = agreement(store)
-    if ob is None or ROUND in ob.memo:
+    if ob is None or is_round(ob):
         return
     every = ob.every or 7
     end = round_day + 7 * ROUND_WEEKS
     last = ob.first + (end - ob.first) // every * every
+    start = last - 7 * ROUND_WEEKS
     memo = ob.memo.removesuffix(f"; {REVIEW}")
-    store.set("obligations", ob.id, cause, last=last,
-              memo=f"{memo}; for {ROUND_WEEKS} weeks from {short(round_day)}; {ROUND}")
+    store.set("obligations", ob.id, cause, last=last, since=start, memo=f"{memo}{ROUND_MARK}{short(start)}")
 
 
 def wages(store: Store) -> int:
@@ -142,14 +151,13 @@ def view_line(store: Store) -> str | None:
     """What the firm's people see of the investment and the money it holds."""
     ob = agreement(store)
     firm = _firm(store)
-    if ob is None or (REVIEW not in ob.memo and ROUND not in ob.memo):
+    if ob is None or (REVIEW not in ob.memo and not is_round(ob)):
         return None
     investor = store.get("orgs", ob.payer).name
     held = f"In the account: {money(store.balance(firm.id))}; wages {money(wages(store))} a week."
-    if ROUND in ob.memo and ob.status == "active" and ob.last >= store.day:
-        return (f"Investment: {money(obligations.cents_now(store, ob))} a week from {investor} until {short(ob.last)}; "
-                f"{ROUND}. {held}")
-    if ROUND in ob.memo:
+    if is_round(ob) and ob.status == "active" and ob.last >= store.day:
+        return f"Investment: {_round_terms(store, ob)} {EARLY} {held}"
+    if is_round(ob):
         return f"Investment: from {investor}, ended {short(ob.last)}. {held}"
     if ob.status == "active" and (ob.last is None or ob.last >= store.day):
         return (f"Investment: {money(obligations.cents_now(store, ob))} a week from {investor} until {short(ob.last)}; "
@@ -162,7 +170,7 @@ def paid_so_far(store: Store, ob) -> list[tuple[int, int]]:
     weekly payments from the round's first, the books beginning on day 0, before them (as `pastfees` are a client's
     fees before day 0; no money moves for them)."""
     paid = [(t.t, t.cents) for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
-    if ROUND not in ob.memo or ob.last is None:
+    if not is_round(ob) or ob.last is None:
         return paid
     every = ob.every or 7
     start = ob.last - 7 * ROUND_WEEKS
@@ -175,10 +183,9 @@ def records(store: Store) -> list[str]:
     if ob is None:
         return []
     paid = [t for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
-    if ROUND in ob.memo:
+    if is_round(ob):
         made = paid_so_far(store, ob)
-        return [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week until {short(ob.last)}; "
-                f"{ROUND}.", READ,
+        return [f"Investment agreement ({ob.id}): {_round_terms(store, ob)} {EARLY}", READ,
                 f"Payments made: {len(made)}, {money(sum(c for _, c in made))} in all"
                 + (f"; the latest {money(made[-1][1])} on {short(made[-1][0])}." if made else ".")]
     out = [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week to "
@@ -187,11 +194,50 @@ def records(store: Store) -> list[str]:
            f"Payments made: {len(paid)}, {money(sum(t.cents for t in paid))} in all"
            + (f"; the latest {money(paid[-1].cents)} on {short(paid[-1].t)}." if paid else ".")]
     if REVIEW in ob.memo:
+        from townsim.town.runlog import window_words
         out.append("The review's table: fees received over the last four weeks at or above a third of the weekly "
                    "wage bill, renewed for 26 weeks at the same amount; below that and above nothing, renewed for 8 "
-                   "weeks at half; nothing, not renewed. Now: fees received over the last four weeks "
+                   f"weeks at half; nothing, not renewed. Now: fees received {window_words(store.day)} "
                    f"{money(fees(store))}; wages {money(wages(store))} a week.")
     return out
+
+
+def _round_terms(store: Store, ob, invests: bool = False) -> str:
+    """`$1,894.00 a week from Ravel Springs Ventures, paid each Monday from Mon 4 Aug 2025 to Mon 1 Feb 2027 (79
+    payments); the next round to be discussed on clients, use and fees received.` (`invests`: `Ravel Springs Ventures
+    invests $1,894.00 a week in Wrenfold Software, paid ...`)."""
+    every = ob.every or 7
+    n = (ob.last - ob.since) // every + 1
+    investor, amount = store.get("orgs", ob.payer).name, money(obligations.cents_now(store, ob))
+    what = (f"{investor} invests {amount} a week in {store.get('orgs', ob.payee).name}" if invests
+            else f"{amount} a week from {investor}")
+    return (f"{what}, paid each {DAYS[on(ob.since).weekday()]} from {short(ob.since)} to {short(ob.last)} "
+            f"({n} payments); {ROUND}.")
+
+
+def terms(store: Store) -> str | None:
+    """The investment agreement as the firm keeps it, whole: the parties and its id; the weekly amount, the first and
+    last payment and how many; what the next round is discussed on and what the investor reads; ending it; and what
+    has been paid so far. None when there is no agreement."""
+    ob = agreement(store)
+    if ob is None:
+        return None
+    firm, investor = store.get("orgs", ob.payee).name, store.get("orgs", ob.payer).name
+    made = paid_so_far(store, ob)
+    so_far = (f"Payments made so far: {len(made)}, {money(sum(c for _, c in made))} in all"
+              + (f"; the latest on {short(made[-1][0])}." if made else "."))
+    if is_round(ob):
+        return "\n".join([f"Investment agreement between {investor} and {firm} ({ob.id}).",
+                          _round_terms(store, ob, invests=True),
+                          f"What {investor} reads at each of its letters: {READ.removeprefix('Read at each letter: ')}",
+                          EARLY, so_far])
+    out = [f"Investment agreement between {investor} and {firm} ({ob.id}).",
+           f"{investor} invests {money(obligations.cents_now(store, ob))} a week in {firm}, paid each "
+           f"{DAYS[on(ob.first).weekday()]}" + (f" until {short(ob.last)}" if ob.last is not None else ", with no end date")
+           + "."]
+    if REVIEW in ob.memo:
+        out.append(f"The {REVIEW}: " + records(store)[-1].removeprefix("The review's table: "))
+    return "\n".join(out + [so_far])
 
 
 def payments_note(store: Store) -> str | None:

@@ -32,6 +32,8 @@ def test_acts_done_once_count_as_the_assistants_in_the_firms_record():
            "arguments": {"to": "Eric Reyes", "amount": 5, "memo": "twine"}}
     assert _ask(s, pay).ok
     assert _act(s, OWNER, "answer", request=s.all("requests")[-1].id, answer="once").ok
+    assert "0 payments or orders made" in runlog.client_record(s, _sub(s))   # the window ends yesterday (wave 2, A3)
+    s.advance_day()
     assert "1 payment or orders made" in runlog.client_record(s, _sub(s))
 
 

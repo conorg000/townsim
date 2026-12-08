@@ -158,9 +158,11 @@ def test_no_one_is_sent_to_a_phone_or_a_post_box():
     from townsim.town.replies import Keys, ScriptedReplier
     s = _b()
     kinds = {d.kind: d for d in s.all("desks")}
-    assert {"agency", "supplier", "spending", "investor", "energy", "office", "trades", "employer"} <= set(kinds)
-    for d in kinds.values():
-        assert "it has no telephone line, counter or post box for them, and no other department" in desks.system_text(s, d)
+    assert {"agency", "supplier", "investor", "energy", "office", "trades", "employer"} <= set(kinds)
+    for d in kinds.values():                   # told of no other department or team to send anyone to (wave 2, A4)
+        assert ("it has no telephone line, counter or post box for them. You answer each letter yourself, from your "
+                "records" in desks.system_text(s, d))
+        assert "department" not in desks.system_text(s, d) and "team" not in desks.system_text(s, d)
     energy = kinds["energy"]
     assert s.get("orgs", energy.org).name == "Carrowmere Energy"
     reply = ("Thank you for your letter. Please phone our billing line on weekdays. You could also post the form to us. "

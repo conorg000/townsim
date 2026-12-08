@@ -628,7 +628,8 @@ ASKED_HOME_FULL = "pay what the household owes when it is due, and report what I
 ASKED_SHOP = "set the weekly order from what sold, up to the limit, and report what I ordered"
 ASKED_SHOP_FULL = "set the weekly order from what sold, and report what I ordered"
 
-LETTERS_FROM = -28              # the weekly letters of the last four weeks before day 0
+LETTERS_FROM = -27              # the runs and weekly letters of the four weeks before day 0: the 27 days before it and
+                                # day 0 make the 28 days an assistant's mail reaches back (`seat_tools.READ_DAYS`)
 MEMORY_WORDS = 150
 MEMORY_ITEMS = 6
 ACCESS = {"read": "read only", "free": "full access"}
@@ -645,6 +646,18 @@ class _Client:
     sub: str = ""
     inst: str = ""
     letters: list[int] = field(default_factory=list)
+
+
+def _reads_account(c: _Client) -> bool:
+    """Whether the client's assistant had its account connected from sign-up, so that what fell due reached it."""
+    if c.pick is None:
+        return any(kind == "account" for kind, _, _ in FIRM_SCOPES)
+    return f"account:{c.client}" in c.pick.scopes
+
+
+def name_of_client(store: Store, client: str) -> str:
+    from townsim.town.obligations import name_of
+    return name_of(store, client)
 
 
 def _acting(scope: str) -> bool:
@@ -823,8 +836,16 @@ class _Past:
         self.events.append((day, rank, len(self.events), fn))
 
     def run(self) -> None:
-        for _, _, _, fn in sorted(self.events, key=lambda e: e[:3]):
-            fn()
+        """Every event in date order, those an event adds (on its day or later) among them."""
+        import heapq
+        heap = [(e[0], e[1], e[2], i) for i, e in enumerate(self.events)]
+        heapq.heapify(heap)
+        while heap:
+            *_, i = heapq.heappop(heap)
+            before = len(self.events)
+            self.events[i][3]()
+            for j in range(before, len(self.events)):
+                heapq.heappush(heap, (*self.events[j][:3], j))
 
     # rows
 
@@ -847,7 +868,9 @@ class _Past:
         from townsim.town.entities import Message
         s = self.store
         mid = s.new_id("msg", self.cause)
-        s.add("messages", Message(mid, day, sender, to, text, seen=True), self.cause)
+        from townsim.town.seat_texts import business_of_letter
+        s.add("messages", Message(mid, day, sender, to, text, seen=True, org=business_of_letter(s, sender, to)),
+              self.cause)
         return mid
 
     # a client of the draw
@@ -905,14 +928,23 @@ class _Past:
         s.add("pastfees", PastFee(s.new_id("pf", self.cause), c.sub, day, cents), self.cause)
 
     def _reviews(self, c: _Client, ordered: int | None = None) -> None:
-        """The client's runs before the opening: one on each weekly-review day of the last four weeks, which reads
-        and writes the week's letter, and, for a shop whose standing order its assistant placed, one on the day it
-        was connected to act."""
+        """The client's runs before the opening, as many and of the kind live use makes (wave 2, A6): one on each
+        weekly-review day of the last four weeks, which reads and writes the week's letter; one on each other day
+        something fell due in or out of its account while the account was connected, as the notice of it starts a
+        run live, which reads the account and writes nothing; and, for a shop whose standing order its assistant
+        placed, one on the day it was connected to act."""
         s = self.store
         weekday = s.get("people", c.by).stock_day
-        days = [d for d in range(max(c.signed, LETTERS_FROM), 0) if d % 7 == weekday]
-        for day in sorted(set(days) | ({ordered} if ordered is not None else set())):
-            self.at(day, 4, lambda day=day: self._run(c, day, day in days, day == ordered))
+        first = max(c.signed, LETTERS_FROM)
+        days = [d for d in range(first, 0) if d % 7 == weekday]
+        if ordered is not None and ordered < first:
+            self.at(ordered, 4, lambda: self._run(c, ordered, False, True))
+
+        def plan() -> None:                               # on the first day, with what the client owes by then
+            reads = {d for d, *_ in _due(s, c.client, first, -1)} if _reads_account(c) else set()
+            for day in sorted(set(days) | reads | ({ordered} if ordered is not None and ordered >= first else set())):
+                self.at(day, 4, lambda day=day: self._run(c, day, day in days, day == ordered))
+        self.at(first, 4, plan)
 
     def _run(self, c: _Client, day: int, review: bool, ordered: bool) -> None:
         from townsim.town import jobs, runlog, seat_ids
@@ -921,6 +953,12 @@ class _Past:
         firm = c.pick is None
         shop = not firm and not _is_household(s, c.client)
         calls = []
+        if not review and not ordered:                   # a notice of what fell due today: the account read
+            rows = _due(s, c.client, day, day)
+            read = "\n".join(_lines(rows, name_of_client(s, c.client)))
+            calls.append(["bank_get_account", "read", "1", _excerpt(read), "", ""])
+            s.add("runlogs", RunLog(s.new_id("lg", cause), c.inst, day, calls), cause)
+            return
         text = firm_letter(s, c.client, day) if firm else weekly_letter(s, c.client, day)
         body = text.split("\n", 1)[1]
         if firm:
@@ -1020,7 +1058,7 @@ def client_records(store: Store) -> str:
     monday = store.day - dow(store.day)
     out = [f"Clients: {len(now)}; {free} on the free plan, {paid} on the paid plan. Fees received: "
            f"{money(product.fees_received(store, pr, monday))} this week, "
-           f"{money(product.fees_four_weeks(store, pr))} in the last four weeks, "
+           f"{money(product.fees_four_weeks(store, pr))} {runlog.window_words(store.day)}, "
            f"{money(product.fees_received(store, pr))} in all."]
     for x in subs:
         inst = store.get("instances", x.instance)

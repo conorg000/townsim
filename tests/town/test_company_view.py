@@ -29,7 +29,7 @@ def test_company_people_see_instances_week_and_a_run():
     assert head == "TESSALY SOFTWARE"
     shop = next(x for x in lines if x.startswith("  Harlow Springs Food Mart (sub1): subscribed by Tara Russo on Monday "
                                                  "9 March; Business plan, $100.00 every 4 weeks; trial ends"))
-    assert shop.endswith("; in the last four weeks: 4 runs, 4 letters to the client, 0 from it, 4 payments or orders "
+    assert shop.endswith("; in the 28 days to Mon 16 Mar 2026: 4 runs, 4 letters to the client, 0 from it, 4 payments or orders "
                          "made; asked of it at sign-up: nothing written.")
     assert lines[6].endswith('asked of it at sign-up: "Keep an eye on what comes in and goes out. Tell me…".')
     start = lines.index("Assistants this week (from Monday 16 March):")
@@ -66,7 +66,9 @@ def test_company_section_within_length():
     after = lines[[i for i, x in enumerate(lines) if x.startswith("Fees received")][0] + 1:]
     assert len(after) <= 18 and after[-1].startswith("Limits:") and sum(len(x.split()) for x in after) <= 300
     assert len([x for x in lines if "): subscribed by " in x]) == len(s.all("subscriptions"))
-    assert all(len(x.split()) < 75 for x in lines)
+    # 80, not 75: a client's counts now carry their dated window ("in the 28 days to Mon 16 Mar 2026"), four words
+    # longer than "in the last four weeks" (wave 2, A3)
+    assert all(len(x.split()) < 80 for x in lines)
 
 
 def test_clients_do_not_see_the_company_section():

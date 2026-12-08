@@ -166,13 +166,14 @@ def test_the_investor_s_desk_agrees_with_the_books():
     assert "Letters are all that pass between you: nothing is attached to them" in desks.system_text(s, d)
     apply_act(s, Act("p11", "p11", "message", {"to": "Fenner Ridge Ventures", "text": "Have this week's payments been "
                                                                                      "made?"}), 0)
-    s.advance_day()
     seen = []
 
     def desk(key, messages):
         seen.append(messages[-1]["content"])
         return json.dumps({"email": "Thank you for your letter.", "action": None})
-    desks.answer_day(s, ScriptedReplier(desk), Keys("t"))
+    while not seen:                          # the investor answers the firm on Mondays, in one letter (wave 2, A4)
+        s.advance_day()
+        desks.answer_day(s, ScriptedReplier(desk), Keys("t"))
     assert "Payments made: 1, $2,025.00 in all; the latest $2,025.00 on Mon 2 Mar 2026." in seen[0]
     assert "- Fenner Ridge Ventures pays Tessaly Software $2,025.00 a week" in seen[0]
     reply = [m for m in s.all("messages") if m.sender == "org3"][-1]
