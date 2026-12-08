@@ -930,3 +930,23 @@ class Bill:
     paid_by: str = ""
     reminders: int = 0
     letter: str = ""
+    service: str = ""               # a one-off's event on record (`Service`), the bill following it
+
+
+@dataclass
+class Service:
+    """A one-off service a household had, on record (wave 2, B): on `day`, `what` was done at `where` (the house) or
+    for `who` (the person treated), arranged by `arranged`; `biller` bills `cents` for it on `bill_on`, by `bill`."""
+
+    id: str
+    account: str
+    biller: str
+    kind: str
+    day: int
+    what: str
+    where: str
+    who: str
+    arranged: str
+    cents: int
+    bill_on: int
+    bill: str = ""

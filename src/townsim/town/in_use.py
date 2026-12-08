@@ -1228,7 +1228,15 @@ def _bills_memory(store: Store, c: _Client) -> list[str]:
     waiting = sorted((b for b in mine if b.status == "open"), key=lambda b: (b.due, b.issued))[:BILLS_SHOWN]
     if waiting and f"letters:{c.client}" in c.pick.scopes:
         head = "Bills to pay" if c.pick.scopes.get(f"account:{c.client}", ("", 0))[0] in ACTS else "Bills due"
-        out.append(f"{head}: {'; '.join(f'{b.ref} {_biller(store, b)} {money(bills.owed(b))} due {seat_ids.day(b.due)}' for b in waiting)}.")
+        from townsim.town import connections
+        cn = connections.connection_on(store, c.inst, f"letters:{c.client}")
+
+        def event(b) -> str:            # a one-off's event, when its mailbox was connected by then (F2)
+            sv = store.get("services", b.service) if b.service else None
+            if sv is None or cn is None or cn.since > sv.day:
+                return ""
+            return f" ({sv.what}, {seat_ids.day(sv.day)})"
+        out.append(f"{head}: {'; '.join(f'{b.ref} {_biller(store, b)} {money(bills.owed(b))} due {seat_ids.day(b.due)}{event(b)}' for b in waiting)}.")
     return out
 
 
@@ -1290,6 +1298,8 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
             clients.append(past.pick(p, _asks(store, d.rng, p)))
             asked[p.client] = _widening(store, p)[1] if p.widened is not None else None
         past.run()
+        from townsim.town import bills
+        bills.readdress(store, cause)       # the bills' letters of the past are the adult's who deals with them (F1)
         for c in clients:
             store.set("instances", c.inst, cause, notes=memory(store, c, asked.get(c.client)))
         seen = seat_texts.highest(store)

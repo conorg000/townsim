@@ -278,6 +278,8 @@ def _outgoings(s, weeks, pay_bills):
         if pay_bills:
             for b in [b for b in s.all("bills") if b.status == "open" and b.due <= s.day]:
                 bg = s.get("billings", b.billing)
+                if bg.every == 0:               # one-offs are left out of the carve, and of the comparison (F2)
+                    continue
                 if 0 < bills.owed(b) - b.fee <= s.balance(bg.account):     # businesses' too, as their owners would
                     bills.pay(s, bg.account, bg.biller, bills.owed(b) - b.fee, b.ref, "", "", "routine:test")
         loop.close(s)
@@ -598,3 +600,117 @@ def test_a_live_connect_takes_the_persons_words_stores_them_and_sends_them_to_th
     too_long = apply_act(s, Act(who, who, "connect", {"system": "household account", "scope": "read only",
                                                       "asks": "word " * 200}), 0)
     assert not too_long.ok
+
+
+# --- F1: one adult deals with a household's bills; F2: a one-off bill follows an event on record ----------------------
+
+def _adults_of(s, h):
+    return obligations.people_of(s, h)
+
+
+def _bill_letters(s, account):
+    return [s.get("messages", b.letter) for b in s.all("bills") if s.get("billings", b.billing).account == account
+            and b.letter]
+
+
+def test_f1_the_adult_who_connected_the_household_account_deals_with_its_bills_and_alone_sees_them_owed():
+    from townsim.town import connections
+    s = opened(3)
+    inst = _inst(s, "h1")
+    tyler = connections.connection_on(s, inst.id, "account:h1").grantor
+    assert s.get("people", tyler).name == "Tyler Foster" and bills.holder(s, "h1") == tyler
+    assert len(_adults_of(s, "h1")) > 1
+    assert {m.to for m in _bill_letters(s, "h1")} == {tyler}
+    open_ = [b for b in s.all("bills") if s.get("billings", b.billing).account == "h1" and b.status == "open"]
+    assert open_
+    for pid in _adults_of(s, "h1"):
+        page = _page(s, pid)
+        shown = [b.ref for b in open_ if f"Bill {b.ref}" in page]
+        if pid == tyler:
+            assert shown == [b.ref for b in open_] and "You deal with the household's bills." in page
+        else:
+            assert shown == [] and "Tyler Foster deals with the household's bills." in page
+    other = next(p for p in _adults_of(s, "h1") if p != tyler)           # who comes to know of a bill can pay it
+    b = open_[0]
+    out = apply_act(s, Act(other, other, "pay", {"to": s.get("orgs", s.get("billings", b.billing).biller).name,
+                                                 "amount": bills.owed(b) / 100, "note": b.ref}), 0)
+    assert out.ok and b.status == "paid" and b.paid_by == other
+
+
+def test_f1_without_an_assistant_the_one_who_does_the_paperwork_deals_with_bills_and_the_next_takes_over():
+    s = _lane(3)
+    for h in s.all("households"):
+        adults = _adults_of(s, h.id)
+        work = next((w.holder for w in s.all("work") if w.account == h.id and w.what == "household paperwork"), None)
+        assert bills.holder(s, h.id) == (work if work in adults else adults[0])
+        assert {m.to for m in _bill_letters(s, h.id)} <= {bills.holder(s, h.id)}
+    h = next(h for h in s.all("households") if len(_adults_of(s, h.id)) > 1)
+    first = bills.holder(s, h.id)
+    s.set("households", h.id, "routine:test", members=[p for p in h.members if p != first])
+    after = bills.holder(s, h.id)
+    assert after != first and after in _adults_of(s, h.id)
+
+
+def test_f1_no_letter_of_the_opening_goes_to_more_than_the_one_adult_on_seeds_1_3_7():
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for h in s.all("households"):
+            assert {m.to for m in _bill_letters(s, h.id)} <= {bills.holder(s, h.id)}, (seed, h.id)
+            assert all(b.paid_by == bills.holder(s, h.id) or b.paid_by.startswith("as") or b.paid_by == "credit"
+                       for b in s.all("bills") if s.get("billings", b.billing).account == h.id and b.status == "paid")
+
+
+def _service_of(s, b):
+    return s.get("services", b.service) if b.service else None
+
+
+def test_f2_a_one_off_bill_follows_an_event_on_record_told_to_every_adult_on_its_day():
+    from townsim.town import desks
+    s = _lane(3)
+    start = len(s.all("services"))
+    _until(s, lambda: len(s.all("services")) > start, 400)
+    sv = s.all("services")[-1]
+    assert sv.day == s.day and sv.account in {h.id for h in s.all("households")}
+    line = bills.event_line(s, sv)
+    for pid in _adults_of(s, sv.account):
+        assert any(n.day == sv.day and line in n.text for n in s.where("notices", to=pid)), pid
+    assert not any(b.service == sv.id for b in s.all("bills"))
+    _until(s, lambda: sv.bill, 30)
+    b = s.get("bills", sv.bill)
+    assert b.issued > sv.day and b.service == sv.id and b.cents == sv.cents
+    letter = s.get("messages", b.letter).text
+    assert f"{line}: {money(b.cents)}" in letter
+    holder = bills.holder(s, sv.account)
+    assert line[:1].lower() + line[1:] in "\n".join(desks.records(s, bills.desk(s, sv.biller), holder))
+    if sv.kind == "repair":
+        assert s.get("households", sv.account).street in line and sv.arranged == holder
+    if sv.kind == "dentist":
+        assert sv.who in s.get("households", sv.account).members
+
+
+def test_f2_a_vet_bill_only_where_an_animal_is_on_record_and_one_offs_of_the_opening_have_their_events():
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for b in s.all("bills"):
+            bg = s.get("billings", b.billing)
+            if bg.every:
+                continue
+            sv = _service_of(s, b)
+            assert sv is not None and sv.day < b.issued, (seed, b.ref)
+            assert bills.event_line(s, sv) in s.get("messages", b.letter).text
+            if sv.day < 0:
+                for pid in _adults_of(s, sv.account):
+                    assert any(n.day == sv.day and n.seen for n in s.where("notices", to=pid)), (seed, pid)
+            if sv.kind == "vet":
+                assert any("walking the dog" in s.get("people", p).interests for p in s.get("households", sv.account).members)
+        for sv in s.all("services"):
+            assert sv.kind != "vet" or any("walking the dog" in s.get("people", p).interests
+                                           for p in s.get("households", sv.account).members)
+
+
+def test_one_renewal_notice_for_each_renewal_even_when_its_day_is_the_day_before_the_opening():
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for bg in [x for x in s.all("billings") if x.kind == "insurance"]:
+            notices = [b for b in s.all("bills") if b.billing == bg.id]
+            assert len(notices) <= 1, (seed, bg.id, [b.issued for b in notices])

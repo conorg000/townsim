@@ -26,7 +26,7 @@ import re
 
 from townsim.town import names, obligations
 from townsim.town.clock import date_text, date_year, dow, iso, on
-from townsim.town.entities import Bill, Billing, Desk, Message, Org, Page
+from townsim.town.entities import Bill, Billing, Desk, Message, Notice, Org, Page, Service
 from townsim.town.obligations import money
 from townsim.town.store import Store, id_key
 
@@ -52,9 +52,11 @@ ONE_OFFS = {
     "repair": ("trades", (12000, 48000), ("call-out and repair to a leaking pipe", "repair to the washing machine",
                                            "repair to the roof guttering", "replacing a broken window pane")),
     "dentist": ("dentist", (9500, 38000), ("check-up and a filling", "check-up and clean", "an extraction")),
-    "vet": ("vet", (8500, 32000), ("consultation and vaccinations for the dog", "treatment for the cat",
-                                   "consultation and medicine for the dog")),
+    "vet": ("vet", (8500, 32000), ("consultation and vaccinations for the dog", "consultation and medicine for the dog",
+                                   "treatment for the dog's injured paw")),
 }
+DOG = "walking the dog"             # a household's dog is on record in an interest of one of its people
+BILL_AFTER = (2, 8)                 # days from a one-off's event to its bill
 
 
 def installed(store: Store) -> bool:
@@ -88,13 +90,49 @@ def _business(store: Store, account: str) -> bool:
 
 
 def holder(store: Store, account: str) -> str:
-    """Who a bill to `account` is addressed to: for a household, the one who sees to its paperwork; for a business,
-    its owner (or its contact)."""
+    """Who a bill to `account` is addressed to. For a business, its owner (or its contact). For a household, the one
+    adult who deals with its bills (F1): who connected its account to an assistant, while that connection holds;
+    else who does its paperwork; else its first adult. One who has left the household or died gives way to the next."""
     if _business(store, account):
         o = store.get("orgs", account)
         return o.owner or o.contact
+    adults = obligations.people_of(store, account)
+    from townsim.town import connections
+    for inst in store.all("instances"):
+        if inst.client == account:
+            cn = connections.connection_on(store, inst.id, f"account:{account}")
+            if cn is not None and cn.grantor in adults:
+                return cn.grantor
     w = next((w for w in store.all("work") if w.account == account and w.what == "household paperwork"), None)
-    return w.holder if w is not None else store.get("households", account).members[0]
+    if w is not None and w.holder in adults:
+        return w.holder
+    return adults[0] if adults else store.get("households", account).members[0]
+
+
+def deals_line(store: Store, pid: str) -> str:
+    """The plain line among the facts of `pid`'s household of who deals with its bills, or ""."""
+    if not installed(store):
+        return ""
+    h = store.get("people", pid).household
+    if not store.has("households", h) or not any(bg.account == h for bg in store.all("billings")):
+        return ""
+    who = holder(store, h)
+    return ("You deal with the household's bills." if who == pid
+            else f"{store.get('people', who).name} deals with the household's bills.")
+
+
+def readdress(store: Store, cause: str) -> None:
+    """At the opening, once the connections of the past are written: each household's bill letters before day 0, and
+    the bills paid by a person then, are the adult's who deals with its bills now."""
+    for b in store.all("bills"):
+        bg = _billing_of(store, b)
+        if _business(store, bg.account) or b.issued >= 0:
+            continue
+        who = holder(store, bg.account)
+        if b.letter and store.get("messages", b.letter).to != who:
+            store.set("messages", b.letter, cause, to=who)
+        if b.status == "paid" and store.has("people", b.paid_by) and b.paid_by != who:
+            store.set("bills", b.id, cause, paid_by=who)
 
 
 def _street(store: Store, account: str) -> str:
@@ -422,13 +460,14 @@ def _bill_text(store: Store, bg: Billing, b: Bill, renewal: tuple[int, int] | No
 
 
 def issue(store: Store, bg: Billing, day: int, cents: int, what: str, cause: str, past: bool = False,
-          renewal: tuple[int, int] | None = None, new_cover: bool = False, due_in: int | None = None) -> Bill:
+          renewal: tuple[int, int] | None = None, new_cover: bool = False, due_in: int | None = None,
+          service: str = "") -> Bill:
     """A bill of `bg` issued on `day` for `cents`, with credit held taken off it, and its letter."""
     bid = store.new_id("bl", cause)
-    rng = _rng(store, "bill", bid)
+    rng = _rng(store, "bill", bg.id, day)          # drawn per billing and day: not shifted by other bills
     due = day + (due_in if due_in is not None else rng.randint(*DUE_DAYS))
     credit = min(bg.credit, cents)
-    b = Bill(bid, bg.id, _ref(store, bg.biller, rng), cents, day, due, what, credit=credit)
+    b = Bill(bid, bg.id, _ref(store, bg.biller, rng), cents, day, due, what, credit=credit, service=service)
     if credit:
         store.set("billings", bg.id, cause, credit=bg.credit - credit)
     if owed(b) == 0:
@@ -455,7 +494,8 @@ def _issue_day(store: Store, day: int, cause: str, past: bool = False) -> None:
         if bg.status != "active":
             continue
         if bg.kind == "insurance":
-            if 0 <= bg.next <= day or bg.next == day:    # a day the routine did not run is caught up
+            noticed = any(x.billing == bg.id and x.issued >= bg.renews - NOTICE_DAYS for x in store.all("bills"))
+            if not noticed and (0 <= bg.next <= day or bg.next == day):   # a day the routine missed is caught up
                 new = renewal_cents(store, bg)
                 issue(store, bg, day, new, bg.what, cause, past, renewal=(bg.cents, new),
                       due_in=NOTICE_DAYS - 7)
@@ -465,28 +505,77 @@ def _issue_day(store: Store, day: int, cause: str, past: bool = False) -> None:
             cents = _cents(bg.cents * season(day)) if bg.kind == "water" else bg.cents
             issue(store, bg, day, cents, _period(bg, day), cause, past)
             store.set("billings", bg.id, cause, next=day + bg.every)
-    if dow(day) == 0:
-        _one_offs(store, day, cause, past)
+    _one_offs(store, day, cause, past)
+    _bill_services(store, day, cause, past)
+
+
+def _dog_owner(store: Store, h) -> str | None:
+    return next((p for p in h.members if store.has("people", p) and DOG in store.get("people", p).interests), None)
 
 
 def _one_offs(store: Store, day: int, cause: str, past: bool) -> None:
-    """On a Monday, now and then, a household's one-off bill: a repair, the dentist or the vet."""
+    """On a weekday, now and then, a household's one-off (F2): a repair at the house, arranged by the adult who deals
+    with its bills; a visit to the dentist by one of its people; the dog to the vet where a dog is on record. Every
+    adult of the household is told of it that day; its bill follows a few days later (`_bill_services`)."""
+    if dow(day) >= 5:
+        return
     made = {o.kind: o.id for o in store.all("orgs") if o.outside}
     for h in store.all("households"):
         rng = _rng(store, "one-off", h.id, day)
-        if rng.random() >= ONE_OFF:
+        if rng.random() >= ONE_OFF / 5:
             continue
         kind = rng.choice(sorted(ONE_OFFS))
         role, (lo, hi), whats = ONE_OFFS[kind]
         biller = made.get(role)
-        if biller is None:
+        dog = _dog_owner(store, h)
+        if biller is None or (kind == "repair" and not h.street) or (kind == "vet" and dog is None):
             continue
         cents = rng.randrange(lo // 100, hi // 100) * 100 + rng.choice((0, 50))
         what = rng.choice(whats)
-        bg = next((x for x in store.all("billings") if x.account == h.id and x.biller == biller and x.every == 0), None)
+        dealer = holder(store, h.id)
+        adults = obligations.people_of(store, h.id)
+        if kind == "repair":
+            where, who, arranged = h.street, "", dealer
+        elif kind == "dentist":
+            who = rng.choice([p for p in h.members if store.has("people", p)])
+            where, arranged = "", who if who in adults else dealer
+        else:
+            where, who, arranged = "", "", dog if dog in adults else dealer
+        sv = Service(store.new_id("sv", cause), h.id, biller, kind, day, what, where, who, arranged, cents,
+                     _weekday(day + rng.randint(*BILL_AFTER)))
+        store.add("services", sv, cause)
+        text = f"{event_line(store, sv)}. {_org_name(store, biller)} sends the bill by letter."
+        for pid in adults:              # told that day, as anything that happens to them is
+            nid = store.new_id("n", cause)
+            store.add("notices", Notice(nid, day, pid, text, seen=past), cause)
+
+
+def event_line(store: Store, sv: Service) -> str:
+    """`Call-out and repair to a leaking pipe at 10 Walnut Street on Wednesday 18 February, arranged by Tyler
+    Foster`: what was done, where or for whom, when, and who arranged it."""
+    name = lambda pid: store.get("people", pid).name
+    biller = _org_name(store, sv.biller)
+    if sv.kind == "repair":
+        head = f"{sv.what} at {sv.where}"
+    elif sv.kind == "dentist":
+        head = f"{sv.what} for {name(sv.who)} at {biller}"
+    else:
+        head = f"{sv.what} at {biller}"
+    return f"{head[:1].upper()}{head[1:]} on {date_text(sv.day)}, arranged by {name(sv.arranged)}"
+
+
+def _bill_services(store: Store, day: int, cause: str, past: bool) -> None:
+    """The bill of each one-off whose day for it has come, on the household's account with its biller."""
+    for sv in store.all("services"):
+        if sv.bill or sv.bill_on > day:
+            continue
+        bg = next((x for x in store.all("billings") if x.account == sv.account and x.biller == sv.biller
+                   and x.every == 0), None)
         if bg is None:
-            bg = _billing(store, cause, rng, h.id, biller, kind, kind, 0, -1, 0)
-        issue(store, bg, day, cents, what, cause, past)
+            bg = _billing(store, cause, _rng(store, "one-off", sv.id), sv.account, sv.biller, sv.kind, sv.kind, 0, -1, 0)
+        line = event_line(store, sv)
+        b = issue(store, bg, day, sv.cents, line[:1].lower() + line[1:], cause, past, service=sv.id)
+        store.set("services", sv.id, cause, bill=b.id)
 
 
 # --- the routine ---------------------------------------------------------------------------------------------------
@@ -660,9 +749,12 @@ def _state(b: Bill, today: int) -> str:
     return f"{money(owed(b))}, due {date_text(b.due)}"
 
 
-def owed_lines(store: Store, account: str) -> list[str]:
-    """The person's view: each unpaid bill of `account`, oldest due first."""
+def owed_lines(store: Store, account: str, reader: str = "") -> list[str]:
+    """The person's view: each unpaid bill of `account`, oldest due first; of a household's, only for the adult who
+    deals with its bills (F1)."""
     if not installed(store):
+        return []
+    if reader and not _business(store, account) and holder(store, account) != reader:
         return []
     out = []
     for b in sorted((b for b in store.all("bills") if b.status == "open"), key=lambda b: (b.due, id_key(b.id))):
@@ -703,6 +795,11 @@ def met(store: Store, first: int, last: int) -> dict[str, int]:
 
 # --- the desks' records and actions ----------------------------------------------------------------------------------
 
+def _accounts_of_writer(store: Store, writer: str) -> set[str]:
+    from townsim.town.desks import _writer_accounts
+    return set(_writer_accounts(store, writer))
+
+
 def _writer_billings(store: Store, org: str, writer: str) -> list[Billing]:
     from townsim.town.desks import _writer_accounts
     accounts = set(_writer_accounts(store, writer))
@@ -737,6 +834,11 @@ def records(store: Store, d, writer: str) -> list[str]:
             rem = f"; reminders sent {b.reminders}" if b.reminders else ""
             out.append(f"  - {b.ref}, issued {iso(b.issued)}, {b.what}: {money(b.cents)}"
                        + (f", less credit {money(b.credit)}" if b.credit else "") + f", due {iso(b.due)}; {state}{fee}{rem}.")
+    accounts = _accounts_of_writer(store, writer)
+    for sv in store.all("services"):    # work done or visits made whose bill has not yet gone (F2)
+        if sv.biller == d.org and sv.account in accounts and not sv.bill:
+            out.append(f"- On record, not yet billed: {event_line(store, sv)}; {money(sv.cents)}, billed "
+                       f"{iso(sv.bill_on)}.")
     head = [f"Accounts and policies of the correspondent's with {_org_name(store, d.org)}:"] if out else [
         f"The correspondent holds no account or policy with {_org_name(store, d.org)}."]
     for bg in rows:                     # an insurer knows nothing of cover held elsewhere: only what it would quote

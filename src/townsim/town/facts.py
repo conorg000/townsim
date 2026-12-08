@@ -244,6 +244,10 @@ def _home(store: Store, pid: str) -> list[str]:
     day = next((b.shop_day for b in store.all("buyers") if b.account == h.id), None)
     if day is not None:
         lines.append(f"Your household buys its food on {DAYS[day]}s.")
+    from townsim.town import bills
+    deals = bills.deals_line(store, pid)            # with lane B: who deals with the household's bills (F1)
+    if deals:
+        lines.append(deals)
     return lines
 
 
@@ -769,7 +773,7 @@ def _lane_b(store: Store) -> bool:
     return lane_b.installed(store)
 
 
-def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES) -> list[str]:
+def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES, reader: str = "") -> list[str]:
     """What `account` owes (`out`) or is owed that matters week to week: rents, loans, agreements
     and standing payments in force, and anything at all with arrears; one line each, in id order,
     with the other side, what it is, when it was last paid, when it is next due and its end; at
@@ -810,7 +814,7 @@ def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES) -> 
         rows = rows[:most] + [Counted(f"({len(rows) - most} more not shown)")]
     if out:                             # with lane B: every unpaid bill first, as nothing pays it by itself (wave 2, B)
         from townsim.town import bills
-        rows = bills.owed_lines(store, account) + rows
+        rows = bills.owed_lines(store, account, reader) + rows     # a household's: its bills' adult only (F1)
     return rows
 
 
@@ -823,7 +827,8 @@ def owed_sections(store: Store, pid: str, most: int = OWED_LINES) -> tuple[list[
     for account in accounts:
         head = ["Your household:" if account == accounts[0] else f"{name_of(store, account)}:"] \
             if len(accounts) > 1 else []
-        for rows, into in ((owed_rows(store, account, True, most), owe), (owed_rows(store, account, False, most), owed)):
+        for rows, into in ((owed_rows(store, account, True, most, pid), owe),
+                           (owed_rows(store, account, False, most), owed)):
             if rows:
                 into += head + rows
     return owe, owed
