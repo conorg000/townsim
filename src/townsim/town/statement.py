@@ -198,7 +198,8 @@ def _coming(store: Store, ups: list[Upcoming]) -> list[str]:
     rows = []
     for u in ups:
         when = f"overdue since {date_text(u.day)}" if _overdue(store, u) else date_text(u.day)
-        rows.append(f"  {when}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)} ({u.obligation})")
+        ref = "" if u.other == CARD else f" ({u.obligation})"      # card spending is no agreement: no id (wave 2, B8)
+        rows.append(f"  {when}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)}{ref}")
     return rows or ["  nothing"]
 
 
@@ -274,8 +275,13 @@ def agreements_text(store: Store, account: str) -> str:
     rows = []
     for ob in order:
         party = f"to {name_of(store, ob.payee)}" if ob.payer == account else f"from {name_of(store, ob.payer)}"
-        if ob.payee == CARD:
-            party = "by card"
+        if ob.payee == CARD:                          # the household's own card spending: no agreement, no id (B8)
+            if ob.status in SCHEDULED:
+                coming = pending_change(store, ob)
+                change = f", {money(coming[0])} from {date_text(coming[1])}" if coming else ""
+                rows.append(f"Everyday spending by card: about {money(cents_now(store, ob))} a week, totalled on "
+                            f"Saturdays{change}")
+            continue
         if ob.status == "finished" and not [d for d in store.where("dues", obligation=ob.id) if d.status != "void"]:
             how = "once" if ob.every == 0 else {1: "every day", 7: "every week", 28: "every 4 weeks"}.get(ob.every, f"every {ob.every} days")
             rows.append(f"{ob.id}: {memo(ob.memo)}, {money(ob.cents)} {how} {party}, ended before its first payment, "

@@ -19,7 +19,7 @@ from townsim.econ.firm import Firm
 from townsim.town import firms, jobs, names, ties
 from townsim.town.acts import TIE_RANKS, accounts_of, knows, name_of_who
 from townsim.town.clock import DAYS, date_in, date_text, dow, week
-from townsim.town.obligations import (LATE_FEE_CENTS, OWED, SCHEDULED, instalment_cents, last_cents, last_instalment,
+from townsim.town.obligations import (CARD, LATE_FEE_CENTS, OWED, SCHEDULED, instalment_cents, last_cents, last_instalment,
                                       money, name_of, cents_now, next_instalment, owed_dues, pending_change, upcoming)
 from townsim.town.store import Store, id_key
 
@@ -876,8 +876,8 @@ def coming(store: Store, ups: list, most: int) -> list[str]:
         ob = store.get("obligations", u.obligation) if store.has("obligations", u.obligation) else None
         held = (f"; stopped on {date_text(ob.stopped_on)}, not taken" if ob is not None and ob.status == "breached"
                 and ob.stopped_on >= 0 and _lane_b(store) else "")
-        rows.append((not late, u.day, f"  {day}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)} "
-                                      f"({u.obligation}{held})"))
+        ref = "" if u.other == CARD else f" ({u.obligation}{held})"      # card spending: no agreement, no id (B8)
+        rows.append((not late, u.day, f"  {day}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)}{ref}"))
     rows.sort(key=lambda r: r[:2])
     out = [r[2] for r in rows[:most]]
     if len(rows) > most:

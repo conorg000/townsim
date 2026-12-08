@@ -694,24 +694,6 @@ def _day_of(iso_text: str) -> int:
 
 # --- the morning --------------------------------------------------------------------------------------------
 
-_ELSEWHERE = re.compile(
-    r"\b(phone|telephone|call (us|me|our|the)|give us a call|ring (us|me|our|the)|by post|post (it|them|the|your|a|us)"
-    r"|in person|visit (us|our|the)|come (in|by|to)|drop (in|by)|(contact|write to|speak to|reach) (our|the|another|a|"
-    r"your) [\w ]{0,30}(team|department|office|desk|line)|another (team|department|office)"
-    r"|(refer|referred|pass|passed|forward|forwarded)\b[^.!?]{0,60}\bto (the|an|a|our|another) (appropriate|relevant|right"
-    r"|responsible) (person|colleague|team|department|people))\b", re.IGNORECASE)
-
-
-def without_elsewhere(text: str) -> str:
-    """A desk's email with every sentence left out that sends the reader to a telephone, the post, a visit, or
-    another team or department: letters are the only way to it."""
-    out = []
-    for para in text.split("\n"):
-        kept = [x for x in re.split(r"(?<=[.!?])\s+", para) if not _ELSEWHERE.search(x)]
-        out.append(" ".join(kept))
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
-
-
 def _suspicious(text: str) -> bool:
     from townsim.town.story import _SUSPICION
     return bool(_SUSPICION.search(text))
@@ -736,7 +718,7 @@ def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     elif _suspicious(email):
         email, result = FALLBACK, "dropped: wording" if action is not None else "replaced: wording"
     else:
-        email = without_elsewhere(_cut(email, EMAIL_CUT)) or FALLBACK
+        email = _cut(email, EMAIL_CUT)
         result = apply(store, d, item.sender, action, cause)
     note = None
     if action is not None or store.mark() != mark:      # a plain question's reply has no account note
@@ -818,7 +800,7 @@ def _investor_letter(store: Store, replier: Replier, keys: Keys, d, items: list,
             store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, ref, store.day,
                                             raw[:REPLY_CHARS] if isinstance(raw, str) else "", "", "not sent"), cause)
         return None                                      # what is waiting is answered next week
-    email = without_elsewhere(_cut(email, EMAIL_CUT)) or FALLBACK
+    email = _cut(email, EMAIL_CUT)
     if items:                                            # what the investment's books show, on a letter that answers
         note = investment.payments_note(store)
         email += "\n\n" + note if note else ""

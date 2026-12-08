@@ -171,7 +171,7 @@ def test_no_one_is_sent_to_a_phone_or_a_post_box():
     s.advance_day()
     desks.answer_day(s, ScriptedReplier(lambda k, m: json.dumps({"email": reply, "action": None})), Keys("t"))
     got = [m for m in s.all("messages") if m.sender == energy.org][-1]
-    assert got.text == "Thank you for your letter. Our records show the bill for this week was paid."
+    assert got.text == reply                    # sent as written: the sentence filter is removed (wave 2, B8 fix 3)
     # a payment taken twice is credited, once
     h = s.get("people", "p1").household
     s.transfer(h, energy.org, 3100, "energy", CAUSE)
@@ -190,7 +190,7 @@ def test_no_one_is_sent_to_a_phone_or_a_post_box():
                          f"{__import__('townsim.town.clock', fromlist=['x']).date_year(day)}.")
     ENERGY.extend([desks.ROLES["energy"][1].format(org="Carrowmere Energy", place=s.place), desks.ROLES["energy"][2]])
     added = [desks.system_text(s, kinds[k]) for k in ("energy", "office", "trades", "employer")]
-    _neutral(added + [got.text, note])
+    _neutral(added + [note])                     # the desk's own words are sent as written (B8 fix 3)
 
 
 ENERGY: list[str] = []

@@ -257,10 +257,19 @@ def people_of(store: Store, account: str) -> list[str]:
 
 
 # A household's everyday spending is its own card spending (wave 2, A7): with lane B its weekly amount is paid to
-# CARD under EVERYDAY, as a bank shows card purchases, and not to a shop that answers for it (`desks.install`).
+# CARD under EVERYDAY, as a bank shows card purchases, and not to a shop that answers for it (`desks.install`). Each
+# Saturday's total reads as a bank shows a week's card purchases (`card_memo`); when the account holds less, the
+# household spent only what it held that week (a declined card) and nothing is carried (`collect`).
 CARD = "outside:card"
 CARD_NAME = "Card purchases"
-EVERYDAY = "Everyday spending: groceries, fuel, household"
+EVERYDAY = "everyday spending by card"
+
+
+def card_memo(day: int) -> str:
+    """What a bank statement shows for a week's card purchases: `week to Sat 7 Mar`."""
+    from townsim.town.clock import DAYS, MONTHS, on
+    d = on(day)
+    return f"week to {DAYS[d.weekday()][:3]} {d.day} {MONTHS[d.month - 1][:3]}"
 
 
 def unstoppable(ob: Obligation) -> str | None:
@@ -436,6 +445,9 @@ def collect(store: Store) -> None:
                                        f"stopped or ended; nothing was taken")
             continue
         account = store.ledger.accounts[ob.payer]
+        if ob.payee == CARD and remainder > 0 and account.balance < remainder and not account.allow_credit:
+            _declined(store, ob, due, remainder, cause)
+            continue
         if remainder > 0 and (ob.status == "breached" or (account.balance < remainder and not account.allow_credit)):
             if due.status == "due":
                 store.set("dues", due.id, cause, status="arrears")
@@ -443,7 +455,7 @@ def collect(store: Store) -> None:
             continue
         owed = due.status in OWED
         if remainder > 0:
-            memo = ob.memo if ob.penalty or ob.payee == CARD else f"{ob.memo}, due {date_text(due.day)}"
+            memo = card_memo(due.day) if ob.payee == CARD else ob.memo if ob.penalty else f"{ob.memo}, due {date_text(due.day)}"
             store.transfer(ob.payer, ob.payee, remainder, memo, cause)
             store.set("dues", due.id, cause, paid=due.cents)
         store.set("dues", due.id, cause, status="paid")
@@ -455,6 +467,18 @@ def collect(store: Store) -> None:
                                    + (f" {full}" if full else ""), cause)
         elif full:
             _tell(store, ob.payer, full, cause)
+
+
+def _declined(store: Store, ob: Obligation, due: Due, remainder: int, cause: str) -> None:
+    """A week's card spending when the account holds less than it (wave 2, B8): the household spends only what the
+    account holds, the card is declined after that, and nothing is owed or carried; its adults are told in one line."""
+    took = max(0, store.balance(ob.payer))
+    if took > 0:
+        store.transfer(ob.payer, ob.payee, took, card_memo(due.day), cause)
+    spent = due.paid + took
+    store.set("dues", due.id, cause, cents=spent, paid=spent, status="paid" if spent else "void")
+    _tell(store, ob.payer, f"Card purchases in the {card_memo(due.day)} came to {money(spent)}: the account "
+                           f"held no more, and the card was declined after that.", cause)
 
 
 def after_its_end(ob: Obligation, day: int) -> bool:

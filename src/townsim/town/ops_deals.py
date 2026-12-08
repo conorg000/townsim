@@ -294,8 +294,7 @@ def _end_day(store: Store, ob) -> int | None:
 def not_an_agreement(ob, stop: str = "stop", repay: str = "repay", dismiss: str = "dismiss", whose: str = "your") -> str:
     """Why `ob` is not ended by proposing an end: what it is, and what ends it."""
     if ob.cannot_stop == "living" and ob.payee == obligations.CARD:
-        return (f"{ob.id} is the household's own card spending ({ob.memo}), not an agreement with anyone; there is "
-                f"nothing to end.")
+        return "that is the household's own everyday spending by card, not an agreement with anyone; there is nothing to end."
     if ob.cannot_stop:
         return (f"{ob.id} is {'household spending' if ob.cannot_stop == 'living' else 'a bill'} ({ob.memo}), not an "
                 f"agreement with anyone; it cannot be ended.")
@@ -777,7 +776,7 @@ def _do_everyday(store: Store, act: Act, cause: str) -> str:
     obligations.reprice(store, ob.id, cents, day, cause)
     lv = desks._level(store, ob.payer)
     store.set("spending", lv.id, cause, changed_on=store.day)
-    return f"Everyday spending for your household: {money(cents)} a week by card from {date_text(day)}."
+    return f"Everyday spending by card for your household: {money(cents)} a week from {date_text(day)}."
 
 
 def _fill_everyday(store: Store, pid: str) -> str:
@@ -794,7 +793,7 @@ def _register_everyday() -> None:
     acts.FILLED[EVERYDAY_PART] = _fill_everyday
     acts.GATES["set_everyday_spending"] = lane_b.installed
     register(OpSpec("set_everyday_spending", '{"op": "set_everyday_spending", "weekly": ' + EVERYDAY_PART + '}',
-                    "Set your household's everyday spending by card (groceries, fuel, household) from next week.",
+                    "Set your household's everyday spending by card from next week.",
                     0.1, _check_everyday, _do_everyday, 225))
 
 

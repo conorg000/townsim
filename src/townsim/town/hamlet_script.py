@@ -89,6 +89,7 @@ class _Seen:
                         for line in out if (m := _ARREARS.match(line))]
         self.coming = [(_cents(m.group(1)), m.group(2), m.group(3), m.group(4))
                        for line in out if (m := _COMING.match(line))]
+        self.card = [line for line in out if line.endswith(f"  {EVERYDAY}")]     # shown with no id (wave 2, B8)
         self.people = [line.split(", ", 1) for line in self.sections.get("PEOPLE YOU KNOW", []) if ", " in line]
         self.requests = []           # (id, from, cents asked): each request's head, then what it asks for
         self.summaries: dict[str, str] = {}      # request id -> the offer code wrote of it, if any
@@ -382,7 +383,7 @@ def script(key: ReplyKey, messages: list[dict]) -> str:
         cents, payee, memo, ob = me.arrears[0]
         acts.append({"op": "pay", "to": payee, "amount": _dollars(min(cents, me.balance // 2)), "for": ob,
                      "note": f"towards the {memo}"})
-    spending = [c for c in me.coming if c[2] in ("regular spending", EVERYDAY)]
+    spending = [c for c in me.coming if c[2] == "regular spending"] + [(0, "", EVERYDAY, "") for _ in me.card[:1]]
     # card spending (lane B) names no shop to buy the suite from: the draw is still made, so later picks do not move
     if (7 <= day < 14 and spending and me.balance > 100_000 and rng.random() < 0.3
             and spending[0][2] == "regular spending"):

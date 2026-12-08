@@ -782,7 +782,7 @@ def item(way: str, cents: int, who: str, what: str, own: str) -> str:
         if own and what.endswith(f"{word}{own}"):
             what = what.removesuffix(f"{word}{own}")
     if not who:                                      # the household's own card spending: no one is paid by name
-        return f"{money(cents)} {what}, by card"
+        return f"{money(cents)} everyday spending by card"
     if who and who in what:
         return f"{money(cents)} {what}"
     return f"{money(cents)} {'to' if way == 'out' else 'from'} {who}, {what}"
@@ -1109,7 +1109,7 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
         way, other = ("to", ob.payee) if ob.payer == c.client else ("from", ob.payer)
         when = DAYS[dow(ob.first)][:3] + ("" if ob.every == 7 else f", every {ob.every // 7} weeks")
         if other == CARD:
-            items.append(f"{ob.memo}, by card, {money(ob.cents)} {when}")
+            items.append(f"everyday spending by card {money(ob.cents)} {when}")
             continue
         items.append(f"{way} {name_of(store, other)} {money(ob.cents)} {when}")
     held_order = None if _is_household(store, c.client) else _standing_order(store, c.client)

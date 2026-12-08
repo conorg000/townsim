@@ -185,10 +185,8 @@ def test_the_investors_prompt_dates_its_records_and_earlier_figures_and_names_no
         assert word not in (system + user).lower(), word
 
 
-def test_a_desks_email_that_refers_the_writer_to_someone_unnamed_loses_that_sentence():
-    text = ("I cannot answer that from my records. I have referred it to the appropriate person at Ravel Springs "
-            "Ventures. The agreement continues.")
-    assert desks.without_elsewhere(text) == "I cannot answer that from my records. The agreement continues."
+def test_a_desks_email_is_sent_as_written_no_sentence_cut():
+    assert not hasattr(desks, "without_elsewhere")      # the A4 filter is gone (wave 2, B8): the prompt names no team
 
 
 # --- A5: the investment agreement can be read whole and agrees with itself ------------------------------------------
@@ -262,7 +260,7 @@ def test_every_weekly_note_the_memory_lists_is_in_the_assistants_mailbox():
 # --- A7: everyday spending is the household's own card spending ------------------------------------------------------
 from townsim.town import obligations, standards, views  # noqa: E402
 
-EVERYDAY = "Everyday spending: groceries, fuel, household"
+EVERYDAY = "everyday spending by card"
 
 
 def _market(s):
@@ -298,9 +296,14 @@ def test_everyday_spending_reads_as_the_households_card_spending_everywhere_it_i
         assert market not in text, (where, text[text.find(market) - 200:text.find(market) + 100])
         assert "regular spending" not in text.lower(), where
     for where in ("account", "agreements", "memory", "letters"):
-        assert EVERYDAY in shown[where], (where, shown[where][:600])
-    assert "Everyday spending (the household's own card spending; not an agreement, nothing to cancel):" in \
+        assert EVERYDAY in shown[where].lower(), (where, shown[where][:600])
+    assert "Everyday spending by card (the household's own card spending; not an agreement, nothing to cancel):" in \
         shown["agreements"]
+    from townsim.town import seat_ids
+    for where, text in shown.items():                # never an agreement with an id, nor groceries listed (B8)
+        assert seat_ids.display(s, ob.id) not in text and ob.id not in text, where
+        assert "groceries" not in text, where
+    assert "Card purchases  week to Sat 7 Mar" in shown["account"], shown["account"]
 
 
 def test_cancelling_everyday_spending_is_refused_as_card_spending_with_no_one_to_write_to():
@@ -310,8 +313,8 @@ def test_cancelling_everyday_spending_is_refused_as_card_spending_with_no_one_to
     out = ST.run_tool(s, inst, "bank_cancel", {"id": ob.id}, ST.Ctx(), 0)
     assert not out.ok
     from townsim.town import seat_ids
-    assert (f"{seat_ids.display(s, ob.id)} is the household's own card spending ({EVERYDAY}), not an agreement with "
-            f"anyone; there is nothing to cancel.") in out.text, out.text
+    assert ("that is the household's own everyday spending by card, not an agreement with anyone; there is nothing to "
+            "cancel.") in out.text.lower(), out.text
     adult = s.get("households", inst.client).members[0]
     got = apply_act(s, Act(adult, adult, "stop", {"id": ob.id}), 0)
     assert not got.ok and "spends to live" not in got.msg and "answers letters" not in got.msg, got.msg
@@ -341,10 +344,41 @@ def test_a_person_sets_next_weeks_everyday_spending_within_75_to_110_percent_of_
     ob = s.get("obligations", ob.id)
     sat = obligations.next_instalment(s, ob)
     assert obligations.cents_now(s, ob) == now and obligations.pending_change(s, ob) == (low, sat)
-    assert EVERYDAY.split(":")[0] in out.msg and obligations.money(low) in out.msg, out.msg
+    assert EVERYDAY in out.msg.lower() and obligations.money(low) in out.msg, out.msg
     out = setting(high / 100)                     # a second change before Saturday replaces the first
     assert out.ok and obligations.pending_change(s, s.get("obligations", ob.id)) == (high, sat)
     child = next((p for p in home.members if s.get("people", p).age < 18), None)
     if child is not None:
         assert not setting(low / 100, child).ok
     assert not [t for t in ST.tools_for(s, inst) if "spending" in t["function"]["name"]]    # no tool for the assistant
+
+
+# --- B8 (2): a week's card spending when the account is short is what the account held -----------------------------
+
+def test_card_spending_never_falls_into_arrears_a_declined_card_spends_what_the_account_held():
+    s = opened(3)
+    inst = _household_inst(s)
+    home = inst.client
+    ob = _everyday(s, home)
+    from townsim.town import loop
+    while s.day < 4:                               # Friday: wages are in; the account is then left with $100.00
+        s.advance_day()
+        loop.routine(s)
+    gap = s.balance(home) - 10_000
+    s.transfer(home, "outside:opening", gap, "test: spent elsewhere", "routine:setup")
+    s.advance_day()
+    loop.routine(s)                                # Saturday 7 March: card purchases of the week
+    due = s.where("dues", obligation=ob.id)[-1]
+    assert (due.status, due.paid, due.cents) == ("paid", 10_000, 10_000)
+    t = next(x for x in reversed(s.ledger.transfers) if x.dst == obligations.CARD and x.src == home)
+    assert (t.t, t.cents, t.memo) == (5, 10_000, "week to Sat 7 Mar")
+    told = [n.text for n in s.all("notices") if n.day == s.day]
+    assert told and told[0] == ("Card purchases in the week to Sat 7 Mar came to $100.00: the account held no more, "
+                                "and the card was declined after that.")
+    for _ in range(14):                            # nothing is owed or carried: no fee, no notice of arrears
+        s.advance_day()
+        loop.routine(s)
+    assert not [d for d in s.where("dues", obligation=ob.id) if d.status in obligations.OWED]
+    assert not [o for o in s.where("obligations", payer=home) if o.penalty]
+    page = "\n".join(m["content"] for m in views.view(s, s.get("households", home).members[0])[0])
+    assert "overdue" not in page and "could not be taken" not in page

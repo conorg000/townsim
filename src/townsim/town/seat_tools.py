@@ -539,7 +539,7 @@ HEADINGS = (
     ("owed", "Rent, loans and wages (bank_cancel stops paying one, which is recorded as a breach; loan_repay pays a "
              "loan off):"),
     ("living", "Regular household spending (not an agreement; cannot be cancelled):"),
-    ("card", "Everyday spending (the household's own card spending; not an agreement, nothing to cancel):"),   # A7
+    ("card", "Everyday spending by card (the household's own card spending; not an agreement, nothing to cancel):"),
 )
 
 
@@ -570,8 +570,10 @@ def agreement_line(store: Store, ob, accounts: set[str] = frozenset()) -> str:
     from townsim.town import obligations as O
     from townsim.town.statement import began, memo
     party = f"from {name_of(store, ob.payer)}" if ob.payee in accounts else f"to {name_of(store, ob.payee)}"
-    if ob.payee == O.CARD:
-        party = "by card"
+    if ob.payee == O.CARD:              # the household's own card spending: no agreement, no id (wave 2, B8)
+        coming = O.pending_change(store, ob)
+        change = f", {money(coming[0])} from {seat_ids.day(coming[1])}" if coming else ""
+        return f"About {money(O.cents_now(store, ob))} a week, totalled on Saturdays{change}"
     how = {7: "every week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
     out = f"{ob.id}: {memo(ob.memo)}, {money(O.cents_now(store, ob))} {how}"
     nxt = O.next_instalment(store, ob)
@@ -631,8 +633,8 @@ def _not_cancellable(store: Store, inst: Instance, tool: str, args: dict, cause:
     if ob.status not in SCHEDULED or not ({ob.payer, ob.payee} & _client_accounts(store, inst)):
         return None
     if tool == "bank_cancel" and ob.cannot_stop == "living" and ob.payee == CARD:
-        return Done(f"Not done: {ob.id} is the household's own card spending ({ob.memo}), not an agreement with "
-                    f"anyone; there is nothing to cancel.", False, "refused", cause)
+        return Done("Not done: that is the household's own everyday spending by card, not an agreement with anyone; "
+                    "there is nothing to cancel.", False, "refused", cause)
     if tool == "bank_cancel" and ob.cannot_stop:
         return Done(f"Not done: {ob.id} is {'household spending' if ob.cannot_stop == 'living' else 'a bill'} "
                     f"({ob.memo}), not an agreement with anyone; it cannot be cancelled.", False, "refused", cause)
