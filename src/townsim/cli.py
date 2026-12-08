@@ -1,5 +1,5 @@
 """The `townsim` command: the small economy's skill test, and the thin town run and
-replayed from a SQLite file, and forked into arms. Only `town-live`, `town-probe`, `town-seat-probe` and
+replayed from a SQLite file, and forked into arms or plain copies. Only `town-live`, `town-probe`, `town-seat-probe` and
 `town-awareness` call models, behind a cap."""
 
 import json
@@ -269,8 +269,9 @@ def town_live_cmd(
                                                                   "in use (in-use). Needs --lanes b and --seat.")] = None,
 ) -> None:
     """Run the hamlet with its people played by language models, behind a spending cap, then
-    replay it. A run already in the file is resumed to the same total of weeks. CALLS MODELS AND SPENDS MONEY.
-    Exits 1 on engine errors, a replay mismatch, or a stop other than the cap."""
+    replay it. A run already in the file is resumed to the same total of weeks; so is a fork (town-fork), with a
+    seat of its own. CALLS MODELS AND SPENDS MONEY. Exits 1 on engine errors, a replay mismatch, or a stop other
+    than the cap."""
     from townsim.town import live
     from townsim.town.replies import ReplayMismatch
     from townsim.town.rundb import RunDB
@@ -531,6 +532,31 @@ def town_arms_cmd(
             subs = ", ".join(f"{s.id} {s.client}" for s in store.all("subscriptions"))
             what = arms.label(arm, True) if lane_b.installed(store) else None
             typer.echo(f"{prefix}-{arm}: day {at_day}" + (f"; {what}" if what else "") + (f"; drawn: {subs}" if subs else ""))
+
+
+@app.command("town-fork")
+def town_fork_cmd(
+    db: Db,
+    parent: Annotated[str, typer.Option("--parent", help="The run to fork from.")],
+    at_day: Annotated[int, typer.Option("--at-day", help="The day whose kept morning the forks start from.")],
+    run_id: Annotated[str, typer.Option("--run-id", help="Name of the fork (with --copies, <run-id>-1 and on).")],
+    copies: Annotated[int | None, typer.Option("--copies", min=1, help="How many forks to make.")] = None,
+) -> None:
+    """Copy a kept run's morning into new runs that keep its seed, start, lanes, opening and notes, changing nothing
+    in the world; town-live plays each on to a total of weeks, with a seat of its own. No model is called."""
+    from townsim.town import arms
+    from townsim.town.clock import date_text
+    from townsim.town.rundb import RunDB
+
+    if not Path(db).is_file():
+        _fail(f"no database file {db}")
+    with _plainly(db), RunDB(db) as rdb:
+        try:
+            rdb.get_run(parent)
+        except KeyError:
+            _fail(f"{db} has no run called {parent!r}")
+        for name in arms.fork_plain(rdb, parent, at_day, run_id, copies):
+            typer.echo(f"{name}: forked from {parent} on the morning of day {at_day} ({date_text(at_day)})")
 
 
 @app.command("town-story")

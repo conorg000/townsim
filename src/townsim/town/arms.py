@@ -190,3 +190,44 @@ def fork_arm(db: RunDB, parent: str, at_day: int, new_id: str, arm: str, start: 
     db.put_note(new_id, "arm", arm)
     return store
 
+
+# --- a plain fork --------------------------------------------------------------------------------------------------
+
+# Notes a plain fork does not keep from its parent: what the parent was played with in its own days (its seat, its
+# cap, what it spent or lost) is the parent's; a fork is played on from its morning with a seat of its own.
+NOT_FORKED = ("seat", "cap", "lost_spend", "forked_from", "forked_day")
+
+
+def fork_names(new_id: str, copies: int | None) -> list[str]:
+    """`new_id`, or `new_id-1` to `new_id-<copies>`."""
+    if copies is None:
+        return [new_id]
+    if not isinstance(copies, int) or copies < 1:
+        raise ValueError(f"copies must be 1 or more, got {copies!r}")
+    return [f"{new_id}-{k}" for k in range(1, copies + 1)]
+
+
+def fork_plain(db: RunDB, parent: str, at_day: int, new_id: str, copies: int | None = None) -> list[str]:
+    """Copy `parent`'s kept morning of `at_day` into new runs (`new_id`, or `new_id-1`..`new_id-<copies>`), changing
+    nothing in the world: each keeps the parent's seed, start, lanes, opening and its other notes but its seat, cap and
+    spend, and records the run it was forked from and the day. Allowed with the product launched (unlike an arm); a
+    fork is played on with `live.play` to a total of weeks, with a seat of its own, and replays from its fork morning.
+    Raises ValueError, making nothing, for a day the parent did not keep or a name already taken. Returns the names."""
+    db.get_run(parent)
+    if db.snapshot_hash(parent, at_day) is None:
+        raise ValueError(f"run {parent!r} has no morning kept for day {at_day}")
+    names = fork_names(new_id, copies)
+    for name in names:
+        try:
+            db.get_run(name)
+        except KeyError:
+            continue
+        raise ValueError(f"run {name!r} already exists")
+    kept = {k: v for k, v in db.notes(parent).items() if k not in NOT_FORKED}
+    for name in names:
+        fork(db, parent, at_day, name)
+        for k, v in kept.items():
+            db.put_note(name, k, v)
+        db.put_note(name, "forked_from", parent)
+        db.put_note(name, "forked_day", str(at_day))
+    return names

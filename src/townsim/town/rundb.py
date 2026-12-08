@@ -146,6 +146,10 @@ class RunDB:
         """Keep a small named text with the run, replacing any kept under that name."""
         self._write("insert or replace into notes (run, name, value) values (?, ?, ?)", (run_id, name, value))
 
+    def notes(self, run_id: str) -> dict[str, str]:
+        """Every note kept with the run, by name."""
+        return dict(self._db.execute("select name, value from notes where run = ? order by name", (run_id,)))
+
     def note(self, run_id: str, name: str) -> str | None:
         row = self._db.execute("select value from notes where run = ? and name = ?", (run_id, name)).fetchone()
         return None if row is None else row[0]

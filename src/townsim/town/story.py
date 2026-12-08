@@ -231,6 +231,14 @@ def _the_run(r: _Run) -> list[str]:
         steps = (r.db.note(r.id, "opening_steps") or "").split()
         out.append(f"- Opening: {arms.LABELS.get(opening, code(opening, 40))}; guarantee steps that fired: "
                    f"{', '.join(code(x, 4) for x in steps) if steps else 'none'}")
+    parent = r.db.note(r.id, "forked_from")
+    if parent is not None:
+        try:
+            day = int(r.db.note(r.id, "forked_day") or "")
+        except ValueError:
+            day = None
+        when = f"day {day} ({date_text(day)})" if day is not None else "a day not kept"
+        out.append(f"- Forked from run {code(parent, 60)} on the morning of {when}")
     out.append(f"- Seed: {r.seed}")
     if r.turn_days:
         first, last = r.turn_days[0], r.turn_days[-1]
