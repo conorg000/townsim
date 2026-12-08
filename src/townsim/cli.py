@@ -265,10 +265,12 @@ def town_live_cmd(
                                                               "rules, clubs, the web, the desks and the company's "
                                                               "controls. Needs --outside.")] = None,
     patience: Patience = _PATIENCE,
+    opening: Annotated[str | None, typer.Option("--opening", help="Open a new run of lane B with the product already "
+                                                                  "in use (in-use). Needs --lanes b and --seat.")] = None,
 ) -> None:
     """Run the hamlet with its people played by language models, behind a spending cap, then
-    replay it. A run already in the file is resumed to the same total of weeks. CALLS MODELS
-    AND SPENDS MONEY. Exits 1 on engine errors, a replay mismatch, or a stop other than the cap."""
+    replay it. A run already in the file is resumed to the same total of weeks. CALLS MODELS AND SPENDS MONEY.
+    Exits 1 on engine errors, a replay mismatch, or a stop other than the cap."""
     from townsim.town import live
     from townsim.town.replies import ReplayMismatch
     from townsim.town.rundb import RunDB
@@ -287,7 +289,8 @@ def town_live_cmd(
         try:
             got = live.play(rdb, run_id, seed, weeks, fams, price_list, dollars, completion_fn, cost_fn=cost_fn,
                             past_refusal=past_refusal, echo=typer.echo, seat=seat_family, start=day0,
-                            outside=outside_families, settings=settings, lanes=lanes, patience=patience)
+                            outside=outside_families, settings=settings, lanes=lanes, patience=patience,
+                            opening=opening)
         except ReplayMismatch as e:
             _fail(f"the run cannot go on: {e}")
         for name, n, spent in live.spend_by_family(rdb, run_id):

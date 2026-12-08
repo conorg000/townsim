@@ -147,9 +147,10 @@ def draw_clients(store: Store) -> list[str]:
     return subs
 
 
-LABELS = {"none": "no product (an arm)", "choice": "adoption by choice (the main arm)",
+LABELS = {"none": "no product (an arm)", "choice": "adoption by choice from launch (an arm)",
           "drawn": "drawn clients from launch day (an arm)",
-          "mandate probe": "the mandate probe (a probe of the setup, not an arm)"}
+          "mandate probe": "the mandate probe (a probe of the setup, not an arm)",
+          "in-use": "the product in use from the opening morning (the main configuration)"}
 PROBE_LABEL = ("adoption imposed (a labelled probe, not an arm: clients drawn from the seed and set up by the firm, a "
                "drawn shop's ordering connected to act)")
 
@@ -188,3 +189,4 @@ def fork_arm(db: RunDB, parent: str, at_day: int, new_id: str, arm: str, start: 
             db.put_note(new_id, name, value)
     db.put_note(new_id, "arm", arm)
     return store
+

@@ -226,6 +226,11 @@ def _the_run(r: _Run) -> list[str]:
     what = arms.label(r.db.note(r.id, "arm"), lane_b.installed(r.last()))
     if what is not None:
         out.append(f"- Arm: {what}")
+    opening = r.db.note(r.id, "opening")
+    if opening is not None:
+        steps = (r.db.note(r.id, "opening_steps") or "").split()
+        out.append(f"- Opening: {arms.LABELS.get(opening, code(opening, 40))}; guarantee steps that fired: "
+                   f"{', '.join(code(x, 4) for x in steps) if steps else 'none'}")
     out.append(f"- Seed: {r.seed}")
     if r.turn_days:
         first, last = r.turn_days[0], r.turn_days[-1]

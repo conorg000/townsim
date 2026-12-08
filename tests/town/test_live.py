@@ -502,3 +502,55 @@ def test_cli_takes_patience_in_minutes(tmp_path, monkeypatch):
     assert CliRunner().invoke(app, base).exit_code == 0 and seen["patience"] == 7.5
     assert CliRunner().invoke(app, base + ["--patience", "2.5"]).exit_code == 0 and seen["patience"] == 2.5
     assert CliRunner().invoke(app, base + ["--patience", "-1"]).exit_code == 2
+
+
+# --- the opening in use (docs/superpowers/plans/2026-12-08-in-use.md, Task 2.3) ---------------------------------------
+
+from townsim.town import families as _families  # noqa: E402
+
+OUT = {n: Family(n, f"maker/{n}", {"max_tokens": 300, "temperature": 0}) for n in _families.OUTSIDE}
+IN_USE_PRICES = {**SEAT_PRICES, **{f"maker/{n}": Price(input_per_mtok=0.10, output_per_mtok=0.50)
+                                   for n in _families.OUTSIDE}}
+TINY = 1e-6         # a cap no call fits under: the run is made and kept, and stops before anything is asked
+
+
+def _in_use(db, run_id="live", seed=3, **kw):
+    args = dict(lanes="b", opening="in-use", seat=SEAT, outside=OUT)
+    args.update(kw)
+    return live.play(db, run_id, seed, 1, FAMILIES, IN_USE_PRICES, TINY, Fake(), echo=lambda x: None,
+                     sleep_fn=lambda s: None, **args)
+
+
+def test_opening_needs_lane_b_and_a_new_run(tmp_path):
+    with RunDB(str(tmp_path / "r.sqlite")) as db:
+        for kw, why in ((dict(lanes=None), "lane B"), (dict(seat=None), "seat"), (dict(opening="cold"), "opening")):
+            with pytest.raises(ValueError, match=why):
+                _in_use(db, **kw)
+            with pytest.raises(KeyError):
+                db.get_run("live")                              # refused before anything is made or asked
+        got = live.play(db, "plain", 3, 1, FAMILIES, IN_USE_PRICES, TINY, Fake(), echo=lambda x: None,
+                        lanes="b", outside=OUT)
+        assert got.days_done == 0 and db.note("plain", "opening") is None
+        with pytest.raises(ValueError, match="an opening is made on a new run"):
+            _in_use(db, "plain")
+
+
+def test_opening_is_kept_with_the_run_and_a_resume_must_match(tmp_path):
+    from townsim.town import in_use
+    with RunDB(str(tmp_path / "r.sqlite")) as db:
+        fake = Fake()
+        got = _in_use(db)
+        assert got.days_done == 0 and got.stopped.startswith("cap: ") and fake.calls == []
+        assert db.note("live", "opening") == "in-use" and db.note("live", "lanes") == "b"
+        assert db.note("live", "opening_steps") == ""         # seed 3 meets every guarantee as drawn
+        s = db.load_snapshot("live", 0)
+        assert s.all("products")[0].launched < 0 and in_use.check(s) == []
+        assert len(s.all("subscriptions")) == 5 and s.all("subscriptions")[0].client == s.all("products")[0].org
+        again = _in_use(db)                                     # the same opening: resumed
+        assert again.days_done == 0
+        resumed = live.play(db, "live", 3, 1, FAMILIES, IN_USE_PRICES, TINY, fake, echo=lambda x: None,
+                            lanes="b", seat=SEAT, outside=OUT)  # no opening named: the run's own
+        assert resumed.days_done == 0
+        with pytest.raises(ValueError, match="seat"):
+            live.play(db, "live", 3, 1, FAMILIES, IN_USE_PRICES, TINY, fake, echo=lambda x: None,
+                      lanes="b", outside=OUT)

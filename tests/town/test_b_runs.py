@@ -197,11 +197,11 @@ def test_with_lane_b_drawn_clients_are_a_labelled_probe(b_arms):
         assert "set up by Tessaly Software: free until Sunday 5 April, then $100.00 every 4 weeks from Harlow Springs " \
                "Food Mart's account. Connected: " in shop and shop.endswith("Nothing has been asked of the assistant yet.")
         assert "- Arm: adoption imposed (a labelled probe, not an arm" in story.account(db, "b-drawn")
-        assert "- Arm: adoption by choice (the main arm)" in story.account(db, "b-choice")
+        assert "- Arm: adoption by choice from launch (an arm)" in story.account(db, "b-choice")
     out = CliRunner().invoke(app, ["town-arms", "--db", b_arms, "--parent", "pre", "--at-day", "7", "--prefix", "x"])
     assert out.exit_code == 0, out.output
     lines = out.output.splitlines()
-    assert lines[1] == "x-choice: day 7; adoption by choice (the main arm)"
+    assert lines[1] == "x-choice: day 7; adoption by choice from launch (an arm)"
     assert lines[2].startswith("x-drawn: day 7; adoption imposed (a labelled probe, not an arm")
 
 

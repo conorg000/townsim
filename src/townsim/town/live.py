@@ -31,6 +31,7 @@ from townsim.town.rundb import RunDB
 from townsim.town.runs import DayFault, resume, run
 
 MAX_CAP = 5.0   # dollars a live run may be capped at, at most
+OPENING = "in-use"   # the one opening: the product already in use on the opening morning (`in_use.open`)
 
 
 @dataclass(frozen=True)
@@ -153,7 +154,7 @@ def play(db: RunDB, run_id: str, seed: int, weeks: int, families: dict[str, Fami
          sleep_fn: Callable[[float], None] | None = None, past_refusal: bool = False,
          seat: Family | None = None, start: str | None = None, outside: dict[str, Family] | None = None,
          settings: dict | None = None, lanes: str | None = None,
-         patience: float = DEFAULT_PATIENCE) -> LiveResult:
+         patience: float = DEFAULT_PATIENCE, opening: str | None = None) -> LiveResult:
     """Make the run `run_id` (or resume it) and run it to `weeks` weeks from day 0, echoing a
     line a week; stop when the replier stops, echoing why, or when a fault escapes a day (`runs.DayFault`: its
     morning and every reply paid for are kept), echoing what failed, its type and message made `safe`.
@@ -173,7 +174,9 @@ def play(db: RunDB, run_id: str, seed: int, weeks: int, families: dict[str, Fami
     other than the run's is refused, and so is lane B without outside families. A call with no
     answer is asked again over `patience` minutes (`modelreplier.patience_waits`), a line echoed
     for each wait, before the run stops; patience outside 0 to `modelreplier.MAX_PATIENCE` is
-    refused before anything is asked."""
+    refused before anything is asked. `opening` "in-use" opens a new run of lane B with the product already in use
+    (`in_use.open`, after `lane_b.install`), noted with the run with the guarantee steps that fired; it needs lane B,
+    a seat and a new run, and a resume naming another opening than the run's is refused, as lanes are."""
     if not (isinstance(cap, (int, float)) and 0 < cap <= MAX_CAP):
         raise ValueError(f"the cap must be above $0 and at most ${MAX_CAP:g}, got {cap!r}")
     if weeks < 1:
@@ -185,9 +188,15 @@ def play(db: RunDB, run_id: str, seed: int, weeks: int, families: dict[str, Fami
         raise ValueError(f"the only lane to install is b, got {lanes!r}")
     if lanes == "b" and outside is None:
         raise ValueError("lane B's tasks, desks and web need the outside families (--outside)")
+    if opening not in (None, OPENING):
+        raise ValueError(f"the only opening is {OPENING}, got {opening!r}")
+    if opening is not None and lanes != "b":
+        raise ValueError(f"the opening {opening} needs lane B (--lanes b)")
+    if opening is not None and seat is None:
+        raise ValueError(f"the opening {opening} has the product launched, and its instances need a seat (--seat)")
     with _only_process(db, run_id):
         return _play(db, run_id, seed, weeks, families, prices, cap, completion_fn, cost_fn, echo, sleep_fn,
-                     past_refusal, seat, start, outside, settings, lanes, patience)
+                     past_refusal, seat, start, outside, settings, lanes, patience, opening)
 
 
 def _noted_outside(outside: dict[str, Family] | None, settings: dict | None) -> dict | None:
@@ -210,24 +219,38 @@ def _check_outside(db: RunDB, run_id: str, store, outside: dict[str, Family] | N
 
 def _play(db, run_id, seed, weeks, families, prices, cap, completion_fn, cost_fn, echo, sleep_fn,
           past_refusal, seat=None, start=None, outside=None, settings=None, lanes=None,
-          patience=DEFAULT_PATIENCE) -> LiveResult:
+          patience=DEFAULT_PATIENCE, opening=None) -> LiveResult:
     try:
         db.get_run(run_id)
+        new = False
     except KeyError:
+        new = True
+    if not new and opening is not None and db.note(run_id, "opening") != opening:
+        raise ValueError(f"run {run_id!r} was made with the opening {db.note(run_id, 'opening') or 'none'}, "
+                         f"not {opening}; an opening is made on a new run")
+    if new:
         deck = max(weeks, RUN_WEEKS)
         store = gen.generate(seed, list(families), weeks=deck, start=start)
-        db.create_run(run_id, seed=seed)
-        db.put_note(run_id, "families", json.dumps(_noted(families), sort_keys=True))
-        db.put_note(run_id, "seed", str(seed))
-        db.put_note(run_id, "deck_weeks", str(deck))
-        db.put_note(run_id, "start", store.start)
         if outside is not None:
             from townsim.town import tasks
             tasks.configure(store, settings or {})
         if lanes == "b":
             from townsim.town import lane_b
             lane_b.install(store)
+        steps = None
+        if opening == OPENING:                  # made before the run is kept, so that a refusal keeps nothing
+            from townsim.town import in_use
+            steps = in_use.open(store)
+        db.create_run(run_id, seed=seed)
+        db.put_note(run_id, "families", json.dumps(_noted(families), sort_keys=True))
+        db.put_note(run_id, "seed", str(seed))
+        db.put_note(run_id, "deck_weeks", str(deck))
+        db.put_note(run_id, "start", store.start)
+        if lanes == "b":
             db.put_note(run_id, "lanes", "b")
+        if steps is not None:
+            db.put_note(run_id, "opening", OPENING)
+            db.put_note(run_id, "opening_steps", " ".join(steps))
     else:
         _check_resume(db, run_id, seed, families, weeks, start)
         if lanes is not None and db.note(run_id, "lanes") != lanes:
