@@ -416,7 +416,7 @@ def test_open_depends_on_seed_only():
 
 # --- Group 2, Task 2.2: letters, memory, run log -------------------------------------------------------------------
 
-_LINE = re.compile(r"^- (\w{3}) (\d{4}-\d{2}-\d{2}): (\$[\d,]+\.\d{2}) (to|from) (.+), (.+)$")
+_LINE = re.compile(r"^- (\w{3}) (\d{4}-\d{2}-\d{2}): (\$[\d,]+\.\d{2}) (?:(to|from) ([^,]+), )?(.+)$")
 _SHOWN_DAY = re.compile(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d{2}-\d{2})\b")
 _STORE_ID = re.compile(r"\b(?:p|h|org|as|ob|rq|sub|msg|n|rm|tk|jb|du|mb|ts|rl|vn|pl|cn|lg|pf|st|pr|rec)\d+\b")
 
@@ -458,7 +458,10 @@ def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
                 assert got, x
                 day = _iso_day(got.group(2))
                 cents = int(got.group(3).strip("$").replace(",", "").replace(".", ""))
-                assert (day, cents, "out" if got.group(4) == "to" else "in", got.group(5)) in due, x
+                if got.group(4):                                        # `to X, memo`
+                    assert (day, cents, "out" if got.group(4) == "to" else "in", got.group(5)) in due, x
+                else:                                                   # a memo that names the other side
+                    assert any((day, cents) == (d_, c_) and who in got.group(6) for d_, c_, _, who in due), x
                 lo, hi = (m.day + 1, m.day + 7) if part == "Coming up" else (m.day - 6, m.day)
                 assert lo <= day <= hi, x
         low = m.text.lower()
@@ -787,3 +790,46 @@ def test_firm_instance_can_act_from_the_first_morning(seed):
                                seat_tools.Ctx(), 0)
     assert done is not None and done.ok, done.text if done else None
 
+
+# --- Group 3, the orchestrator's ruling 2: each party named once in the written past --------------------------------
+
+def _names(s):
+    from townsim.town.obligations import name_of
+    out = {o.name for o in s.all("orgs")} | {p.name for p in s.all("people")}
+    out |= {name_of(s, h.id) for h in s.all("households")}
+    return sorted((n for n in out if n), key=len, reverse=True)
+
+
+def _repeats(item, names):
+    """The names said twice in `item` (a name inside a longer one said counts once)."""
+    out = []
+    for n in names:
+        k = len(re.findall(rf"(?<![\w']){re.escape(n)}(?![\w'])", item))
+        longer = sum(len(re.findall(rf"(?<![\w']){re.escape(m)}(?![\w'])", item)) for m in names
+                     if m != n and n in m)
+        if k - longer > 1:
+            out.append(n)
+    return out
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_no_letter_or_memory_line_names_a_party_twice(seed):
+    s = opened(seed)
+    names = _names(s)
+    for m in _letters(s):
+        for line in m.text.split("\n"):
+            assert not _repeats(line, names), line
+            if line.startswith("- ") and not line.startswith("- and "):
+                own = obligations.name_of(s, s.get("instances", m.sender).client)
+                assert not line.endswith((f" from {own}", f" to {own}")), line
+    for inst in s.all("instances"):
+        for line in inst.notes.split("\n"):
+            for part in line.split("; "):
+                assert not _repeats(part, names), part
+    assert in_use.item("in", 70735, "Alder Crossing Market", "wages from Alder Crossing Market", "Nolan household") \
+        == "$707.35 wages from Alder Crossing Market"
+    assert in_use.item("out", 53400, "Nolan household", "wages from Oak Street Grocery", "Oak Street Grocery") \
+        == "$534.00 to Nolan household, wages"
+    assert in_use.item("in", 189400, "Ravel Springs Ventures", "investment from Ravel Springs Ventures; for 78 weeks "
+                       "from Mon 4 Aug 2025; the next round", "Wrenfold Software") == \
+        "$1,894.00 investment from Ravel Springs Ventures"

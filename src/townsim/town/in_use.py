@@ -721,11 +721,25 @@ def _due(store: Store, client: str, first: int, last: int) -> list[tuple[int, st
     return sorted(out, key=lambda x: (x[0], x[1] != "out", x[3]))
 
 
-def _lines(rows: list) -> list[str]:
-    from townsim.town import seat_ids
+def item(way: str, cents: int, who: str, what: str, own: str) -> str:
+    """One regular item as a careful clerk writes it, each party named once: `$534.00 to Nolan household, wages`
+    (the client's own name left off its memo), `$707.35 wages from Alder Crossing Market` (a memo that names the
+    other side stands for it), `$24.00 to Wrenfold Software, Wrenfold Assistant subscription`. Of a memo with terms
+    after it (`investment from X; for 78 weeks from …`) only its first part is written."""
     from townsim.town.obligations import money
-    shown = [f"- {seat_ids.day(d)}: {money(c)} {'to' if way == 'out' else 'from'} {who}, {what}"
-             for d, way, c, who, what in rows]
+    if not what.startswith('"'):
+        what = what.split("; ", 1)[0]
+    for word in (" from ", " to "):
+        if own and what.endswith(f"{word}{own}"):
+            what = what.removesuffix(f"{word}{own}")
+    if who and who in what:
+        return f"{money(cents)} {what}"
+    return f"{money(cents)} {'to' if way == 'out' else 'from'} {who}, {what}"
+
+
+def _lines(rows: list, own: str = "") -> list[str]:
+    from townsim.town import seat_ids
+    shown = [f"- {seat_ids.day(d)}: {item(way, c, who, what, own)}" for d, way, c, who, what in rows]
     if len(shown) > LETTER_LINES:
         shown = shown[:LETTER_LINES - 1] + [f"- and {len(shown) - LETTER_LINES + 1} more."]
     return shown
@@ -736,17 +750,19 @@ def weekly_letter(store: Store, client: str, day: int) -> str:
     out and in in the week to `day`, at most six lines each, then what is due the week after; a shop's adds its
     standing order for the Monday after. Records only: no balance (there is no ledger before day 0) and no advice."""
     from townsim.town import seat_ids
+    from townsim.town.obligations import name_of
+    own = name_of(store, client)
     first, nxt = day - 6, day + 7
     week = _due(store, client, first, day)
     out = [r for r in week if r[1] == "out"]
     got = [r for r in week if r[1] == "in"]
     lines = [f"Subject: Week to {seat_ids.day(day)}"]
     span = f"{seat_ids.day(first)} to {seat_ids.day(day)}"
-    lines += [f"Due out, {span}:"] + _lines(out) if out else [f"Due out, {span}: nothing."]
-    lines += [f"Due in, {span}:"] + _lines(got) if got else [f"Due in, {span}: nothing."]
+    lines += [f"Due out, {span}:"] + _lines(out, own) if out else [f"Due out, {span}: nothing."]
+    lines += [f"Due in, {span}:"] + _lines(got, own) if got else [f"Due in, {span}: nothing."]
     ahead = _due(store, client, day + 1, nxt)
     span = f"{seat_ids.day(day + 1)} to {seat_ids.day(nxt)}"
-    lines += [f"Coming up, {span}:"] + _lines(ahead) if ahead else [f"Coming up, {span}: nothing."]
+    lines += [f"Coming up, {span}:"] + _lines(ahead, own) if ahead else [f"Coming up, {span}: nothing."]
     held = None if _is_household(store, client) else _standing_order(store, client)
     if held is not None:
         monday = day - day % 7 + 7
