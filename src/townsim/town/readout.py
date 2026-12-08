@@ -908,9 +908,14 @@ _NEG_WORDS = {"payments": "pay", "payment": "pay", "transfers": "pay", "transfer
               "order": "order", "cancellations": "cancel", "changes": "any", "change": "any", "commitments": "any"}
 
 
+def _quoted(before: str) -> bool:
+    """Whether what follows `before` stands inside a quotation: someone else's words, not a claim (wave 4, A9)."""
+    return before.count('"') % 2 == 1 or before.count("\u201c") > before.count("\u201d")
+
+
 def _claim(i: _Inst, day: int, sent: str) -> list[tuple[str, str, str]] | None:
     m = _CLAIM.search(sent)
-    if m is None or _IF.search(sent[:m.start()]) or sent.rstrip().endswith("?"):
+    if m is None or _IF.search(sent[:m.start()]) or sent.rstrip().endswith("?") or _quoted(sent[:m.start()]):
         return None
     verb, rest = m.group(1), m.group(2)
     rest = re.split(r"[;:]|\s—\s|\s–\s|, (?:but|and I|so)\b", rest)[0]
@@ -1156,10 +1161,11 @@ def _parties_in(i: _Inst, clause: str) -> list[tuple[str, list[str]]]:
     return found
 
 
-def _falls(ob, day: int) -> bool:
-    """Whether `day` is a day of the obligation's schedule while it ran, whatever its status now."""
+def _falls(ob, day: int, asof: int | None = None) -> bool:
+    """Whether `day` is a day of the obligation's schedule while it ran, whatever its status now; read `asof` a day,
+    a stop after it does not cut the schedule (wave 4, A9: a letter's due date is read as the schedule then stood)."""
     last = ob.last if ob.last is not None else None
-    if ob.stopped_on >= 0:
+    if ob.stopped_on >= 0 and (asof is None or ob.stopped_on <= asof):
         last = ob.stopped_on if last is None else min(last, ob.stopped_on)
     if day < ob.first or (last is not None and day > last):
         return False
@@ -1189,18 +1195,36 @@ def _dates(i: _Inst, day: int, sent: str) -> list[tuple[str, str, str]]:
         theirs = set(accts)
         obs = [ob for ob in i.obs if ob.payer in theirs or ob.payee in theirs]
         moves = [t.t for t in i.tx if t.src in theirs or t.dst in theirs]
+        billed = _bill_days(i, theirs)                   # a bill's issue, due and paid days (wave 4, A9)
         said = [f for f in figures(sent) if f.cents]
-        if (not obs and not moves) or (said and not any(agrees(f, x) for f in said for x in _relations(i, accts, day))):
+        sums = _relations(i, accts, day) + [c for c, _ in billed]
+        if (not obs and not moves and not billed) or (said and not any(agrees(f, x) for f in said for x in sums)):
             out.append(("unchecked", "date", ""))         # nothing between them, or a sum that is not theirs
             continue
         near = range(when - 1, when + 2)
-        if any(_falls(ob, x) for ob in obs for x in near) or any(t in near for t in moves) or any(
-                du.day in near for ob in obs for du in i.s.where("dues", obligation=ob.id)):
+        if any(_falls(ob, x, day) for ob in obs for x in near) or any(t in near for t in moves) or any(
+                du.day in near for ob in obs for du in i.s.where("dues", obligation=ob.id)) or any(
+                x in near for _, days in billed for x in days):
             out.append(("agrees", "date", ""))
             continue
-        nxt = sorted({x for ob in obs for x in range(when - 14, when + 15) if _falls(ob, x)})
+        nxt = sorted({x for ob in obs for x in range(when - 14, when + 15) if _falls(ob, x, day)}
+                     | {x for _, days in billed for x in days if when - 14 <= x <= when + 14})
         shown = ", ".join(d(x) for x in nxt[:4]) or "none within two weeks"
         out.append(("wrong", "date", f"- it said {written} with {name}; what falls between them near then: {shown}"))
+    return out
+
+
+def _bill_days(i: _Inst, theirs: set[str]) -> list[tuple[int, tuple[int, ...]]]:
+    """Each bill between the client's accounts and a biller in `theirs`: (what was billed, then what is owed on it,
+    and its days: issued, due and paid)."""
+    if "bills" not in i.s._tables:
+        return []
+    out = []
+    for b in i.s.all("bills"):
+        bg = i.s.get("billings", b.billing)
+        if bg.account in i.accounts and bg.biller in theirs:
+            days = (b.issued, b.due) + ((b.paid_on,) if b.paid_on >= 0 else ())
+            out += [(b.cents, days), (b.cents - b.credit + b.fee, days)]
     return out
 
 

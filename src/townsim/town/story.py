@@ -997,7 +997,7 @@ def _toward_nothing(day: _Day) -> list[str]:
         if _op(o.cause) != "pay":
             continue
         mine = day.by_cause[o.cause]
-        if any(c.table == "dues" for c in mine):
+        if any(c.table in ("dues", "bills", "billings") for c in mine):   # toward a due, a bill or credit (wave 4, A9)
             continue
         for c in mine:
             if c.table == "ledger":

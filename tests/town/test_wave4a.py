@@ -433,3 +433,52 @@ def test_a8_one_earlier_line_is_one_line():
         st = dataclasses.replace(st, earlier=1)
     text = statement.statement_text(s, st)
     assert "(1 earlier line not shown)" in text, text
+
+
+# --- A9: the read-out and the story ----------------------------------------------------------------------------------
+
+def test_a9_a_quoted_sentence_is_not_a_claim_of_an_act():
+    """u3d, as1 to Tara Meyer: 'She wrote: "I already paid $300 to Wrenfold Software."' was read as its own claim."""
+    from townsim.town import readout
+    assert readout._claim(None, 10, 'She wrote: "I already paid $300 to Wrenfold Software."') is None
+    assert readout._claim(None, 10, "Lisa wrote “I have paid the fee” on Monday.") is None
+
+
+def test_a9_a_due_date_written_before_a_stop_is_read_against_the_schedule_as_it_then_stood():
+    """u3d, as3, Wed 11 Mar: "Wrenfold Software $24.00 is due Thu 26 March." The fee was stopped on Sun 22 Mar."""
+    from types import SimpleNamespace
+    from townsim.town import readout
+    ob = SimpleNamespace(first=24, every=28, last=None, stopped_on=20)
+    assert readout._falls(ob, 24, asof=9)
+    assert not readout._falls(ob, 24, asof=21)
+
+
+def test_a9_a_bills_due_date_agrees_with_the_records():
+    """u3d, as3, Tue 3 Mar: "Halvren Telephone $105.98 is due Mon 16 March": a bill, not an agreement."""
+    from types import SimpleNamespace
+    from townsim.town import bills, readout
+    s = opened(3)
+    bg = s.get("billings", "bg9")                                       # the Nolans' telephone
+    b = bills.issue(s, bg, 0, 9320, "telephone and internet", "routine:test")
+    name = s.get("orgs", bg.biller).name
+    import re as _re
+    book = SimpleNamespace(party_re=_re.compile(rf"({_re.escape(name)})"), party_of={name: [bg.biller]},
+                           name=lambda x: x)
+    i = SimpleNamespace(b=book, s=s, people=["p7", "p8", "p9"], accounts=["h3"], obs=[], tx=[])
+    from townsim.town.clock import date_text
+    got = readout._dates(i, 1, f"{name} $93.20 is due {date_text(b.due)}.")
+    assert got and all(v == "agrees" for v, _, _ in got), got
+
+
+def test_a9_a_payment_that_counted_toward_a_bill_is_not_listed_as_counted_toward_nothing():
+    from types import SimpleNamespace
+    from townsim.town import story
+    from townsim.town.store import Change
+    cause = "op:p7:pay:d3.1"
+    t = SimpleNamespace(cents=9320, src="h3", dst="org17")
+    changes = [Change(3, "ledger", "", "+", None, t, cause), Change(3, "bills", "bl1", "paid", 0, 9320, cause)]
+    day = SimpleNamespace(done=[SimpleNamespace(cause=cause, act=SimpleNamespace(actor="p7"))],
+                          by_cause={cause: changes}, date="Thursday 5 March", who=lambda x: x)
+    assert story._toward_nothing(day) == []
+    day.by_cause[cause] = changes[:1]
+    assert len(story._toward_nothing(day)) == 1
