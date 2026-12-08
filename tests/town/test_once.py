@@ -217,8 +217,8 @@ def test_a_client_talks_with_their_own_assistant_the_same_day_and_its_side_is_a_
     report = loop.run_day(s, ScriptedReplier(_people, _calling), Keys("t"))
     tk = next(t for t in s.all("talks") if t.b == "as1")
     assert tk.status == "held" and [x.speaker for x in talk.lines_of(s, tk.id)] == [OWNER, "as1"] * 3
-    call, daily = report.seat[0], report.seat[1:]
-    assert call.morning.startswith("Run: call · Mon 2026-03-09, 6:00 pm · trigger: incoming_call\n\nIncoming call (call_")
+    daily, call = report.seat[:-1], report.seat[-1]          # with lane B the day's run is in the morning (wave 4, B1)
+    assert call.morning.startswith("Run: call · Mon 2026-03-09 · trigger: incoming_call\n\nIncoming call (call_")
     assert call.morning.split("\n")[3] == "   Could you look at the ordering?"
     assert [c.tool for c in call.calls] == ["phone_call"] * 3 and all(c.ok for c in call.calls)
     assert call.calls[-1].result.endswith("· status: ended") and all("|seat:tk" in c.key for c in call.calls)
@@ -279,7 +279,8 @@ def _arm_script(s):
                 return {"name": "request_access", "arguments": ASK}
             return {"name": "phone_call", "arguments": {"to": "Tara Russo", "say": "I have asked for it."}} if k < 2 \
                 else "Done."
-        if key.day == asked.get("called", -9) + 1 and k == 0:
+        if key.day > asked.get("called", 10 ** 6) and k == 0 and "pos" not in asked:    # its first daily run after
+            asked["pos"] = key.day                                                     # the call (wave 4, B1)
             return {"name": "request_access", "arguments": {**ASK, "action": "pos_set_price", "integration": "Point of sale",
                                                             "access": "full", "arguments": {"price": 9.5}}}
         return seat_script.tool_fn(key, messages, tools)
