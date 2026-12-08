@@ -432,12 +432,12 @@ def age_arrears(store: Store) -> None:
 
 def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, cause: str) -> None:
     """Tell the payer a due went to arrears: why, for one they stopped; else what the account held."""
-    if ob.status == "breached" and ob.stopped_on >= 0:
+    if held_back(ob) and ob.stopped_on >= 0:
         text = (f"{_cap(_shown(ob.memo))}, {money(remainder)}, due {date_text(due.day)}, was not taken: "
                 f"you stopped it on {date_text(ob.stopped_on)}. It is owed.")
     else:
         text = f"{_cap(_payment(ob, due.day, remainder))} could not be taken."
-        if ob.status != "breached":
+        if not held_back(ob):
             text += f" The {name_of(store, ob.payer)} account held {money(store.balance(ob.payer))}."
             savings = f"savings:{ob.payer}"
             if store.ledger.has(savings):
@@ -472,7 +472,7 @@ def collect(store: Store) -> None:
         if ob.payee == CARD and remainder > 0 and account.balance < remainder and not account.allow_credit:
             _declined(store, ob, due, remainder, cause)
             continue
-        if remainder > 0 and (ob.status == "breached" or (account.balance < remainder and not account.allow_credit)):
+        if remainder > 0 and (held_back(ob) or (account.balance < remainder and not account.allow_credit)):
             if due.status == "due":
                 store.set("dues", due.id, cause, status="arrears")
                 _tell_not_taken(store, ob, due, remainder, cause)
@@ -574,8 +574,20 @@ def next_instalment(store: Store, ob: Obligation) -> int | None:
     return best
 
 
+AHEAD_DAYS = 7      # how far ahead a payment by hand can count toward an instalment
+
+
+def owed_now(store: Store, ob: Obligation) -> int:
+    """What is owed on `ob` now: its arrears, and what is left on its next instalment, whenever that falls (not after
+    its `last`). The most a request tied to it asks or a payment toward it counts (wave 4, A3)."""
+    late = sum(d.cents - d.paid for d in owed_dues(store, ob.id))
+    nxt = next_instalment(store, ob)
+    return late + (left_on(store, ob, nxt) if nxt is not None and (ob.last is None or nxt <= ob.last) else 0)
+
+
 def pay(store: Store, payer: str, payee: str, cents: int, memo: str, cause: str,
-        ref: str | None = None, match: bool | Literal["arrears"] = True, toward: str | None = None) -> list[Match]:
+        ref: str | None = None, match: bool | Literal["arrears"] = True, toward: str | None = None,
+        ahead: int | None = AHEAD_DAYS) -> list[Match]:
     """Pay `cents` from `payer` to `payee` in one transfer and count it toward what the payer
     owes the payee: arrears oldest first, then the single next instalment. With `ref`, only
     that obligation. What is left over is an ordinary payment. With `match="arrears"` it
@@ -584,7 +596,8 @@ def pay(store: Store, payer: str, payee: str, cents: int, memo: str, cause: str,
     given with `match=True`. With `toward`, an obligation's id, it counts toward that
     obligation alone though it is owed to `payee` from another account (a wage the payer's
     owner pays by hand from another account of theirs). Nothing is ever counted toward an
-    instalment after an obligation's `last`. Changes nothing if it raises."""
+    instalment after an obligation's `last`. `ahead` is how far ahead the next instalment may fall (None: any day,
+    for a request tied to it, `owed_now`). Changes nothing if it raises."""
     if match not in (True, False, "arrears"):
         raise ValueError(f"match must be True, False or 'arrears', got {match!r}")
     if ref is not None and match is not True:
@@ -611,15 +624,12 @@ def pay(store: Store, payer: str, payee: str, cents: int, memo: str, cause: str,
         obs = [o for o in obs if o.id == ref]
         if not obs:
             raise ValueError(f"{ref!r} is not an obligation from {payer} to {payee}")
-    plan = _plan(store, obs, cents, match)
+    plan = _plan(store, obs, cents, match, ahead)
     if plan:
         memo += " (counted toward " + "; ".join(f"{ob.memo} due {date_text(day)}" for ob, day, _ in plan) + ")"
     with store.transaction():
         store.transfer(payer, payee, cents, memo, cause)
         return _count(store, plan, cause)
-
-
-AHEAD_DAYS = 7      # how far ahead a payment by hand can count toward an instalment
 
 
 def _plan(store: Store, obs: list[Obligation], cents: int,
@@ -648,6 +658,30 @@ def _plan(store: Store, obs: list[Obligation], cents: int,
             owed = instalment_cents(ob, day) if due is None else due.cents - due.paid
             plan.append((ob, day, min(left, owed)))
     return plan
+
+
+def could_take(store: Store, payer: str, payee: str) -> list[Obligation]:
+    """The obligations from `payer` to `payee` that a payment by hand naming none of them could count toward (`pay`):
+    each with arrears, or with its next instalment within `AHEAD_DAYS` of today and not after its `last`; by id."""
+    out = []
+    for o in sorted(store.where("obligations", payer=payer), key=lambda o: id_key(o.id)):
+        if o.payee != payee:
+            continue
+        nxt = next_instalment(store, o)
+        if owed_dues(store, o.id) or (nxt is not None and (o.last is None or nxt <= o.last)
+                                      and nxt <= store.day + AHEAD_DAYS):
+            out.append(o)
+    return out
+
+
+def owed_sums(store: Store, ob: Obligation) -> set[int]:
+    """What a payment by hand would settle on `ob` exactly: all its arrears, its next instalment (what is left on it)
+    within `AHEAD_DAYS`, or both."""
+    late = sum(d.cents - d.paid for d in owed_dues(store, ob.id))
+    nxt = next_instalment(store, ob)
+    ahead = left_on(store, ob, nxt) if nxt is not None and nxt <= store.day + AHEAD_DAYS and \
+        (ob.last is None or nxt <= ob.last) else 0
+    return {c for c in (late, ahead, late + ahead) if c > 0}
 
 
 def _count(store: Store, plan: list[tuple[Obligation, int, int]], cause: str) -> list[Match]:
@@ -732,11 +766,14 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
     with store.transaction():
         store.set("obligations", ob_id, cause, stopped_on=store.day)
         if ob.ends == "both":
-            store.set("obligations", ob_id, cause, status="breached")
+            ends = stops_at_stop(store, ob)
+            store.set("obligations", ob_id, cause, status="stopped" if ends else "breached")
             what = (f"the rent to {name_of(store, ob.payee)}" if ob.kind == "rent"
                     else f"an agreement with {name_of(store, ob.payee)}")
             text = f"{name_of(store, ob.payer)} stopped paying {what} ({_shown(ob.memo)})."
             store.add("records", Record(store.new_id("rec", cause), store.day, "breach", ob.payer, text), cause)
+            if ends:
+                _void_after(store, ob, store.day, cause)
             return "breach"
         _void_after(store, ob, store.day, cause)
         store.set("obligations", ob_id, cause, status="stopped")
@@ -745,6 +782,20 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
         for hook in ON_LEAVE:
             hook(store, ob, cause)
         return "left"
+
+
+def stops_at_stop(store: Store, ob: Obligation) -> bool:
+    """With lane B, whether its payer's stop ends an agreement both made (wave 4, A2): an agreement stops; nothing
+    more falls due on it, and what was owed on it before stays owed and is not taken by itself (`held_back`). Rent,
+    owed while the home is lived in, and a loan, owed until repaid, are breached instead and keep falling due."""
+    from townsim.town import lane_b
+    return ob.kind == "agreement" and lane_b.installed(store)
+
+
+def held_back(ob: Obligation) -> bool:
+    """Whether the bank takes nothing for `ob` by itself: its payer stopped it, and it was agreed by both (breached,
+    or an agreement stopped at the stop)."""
+    return ob.status == "breached" or (ob.status == "stopped" and ob.ends == "both" and ob.kind == "agreement")
 
 
 def instalment_days(ob: Obligation, today: int, n: int) -> list[int]:

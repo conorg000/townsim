@@ -669,6 +669,10 @@ def _not_cancellable(store: Store, inst: Instance, tool: str, args: dict, cause:
     if tool == "bank_cancel" and ob.cannot_stop == "living" and ob.payee == CARD:
         return Done("Not done: that is the household's own everyday spending by card, not an agreement with anyone; "
                     "there is nothing to cancel.", False, "refused", cause)
+    if tool == "bank_cancel" and ob.kind == "wage" and ob.status == "active" and _lane_b(store):     # wave 4, A2
+        from townsim.town.ops_core import wage_not_stopped
+        return Done(f"Not done: {wage_not_stopped(store, ob, 'payroll_end_employment', 'payroll_set_pay')}", False,
+                    "refused", cause)
     if tool == "bank_cancel" and ob.cannot_stop:
         return Done(f"Not done: {ob.id} is {'household spending' if ob.cannot_stop == 'living' else 'a bill'} "
                     f"({ob.memo}), not an agreement with anyone; it cannot be cancelled.", False, "refused", cause)

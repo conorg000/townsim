@@ -276,8 +276,26 @@ def _request_lines(store: Store, rq) -> list[str]:
         return [head] + summary + unknown.flags(store, rq.to, rq.sender, request_words(rq)) + _borrower(store, rq)
     lines = [head] + _quoted(rq.text)
     if rq.cents > 0:
-        lines.append(f"They ask you for {money(rq.cents)}.")
+        lines.append(f"They ask you for {money(rq.cents)}{_asked_from(store, rq)}.")
     return lines + unknown.flags(store, rq.to, rq.sender, rq.text) + summary
+
+
+def _asked_from(store: Store, rq) -> str:
+    """With lane B, what a request for money is toward and the account it would be paid from (wave 4, A3)."""
+    from townsim.town import lane_b
+    from townsim.town.obligations import name_of
+    from townsim.town.ops_core import _request_accounts
+    from townsim.town.statement import memo as shown
+    if not lane_b.installed(store):
+        return ""
+    payer, _ = _request_accounts(store, rq)
+    toward = ""
+    if rq.ob:
+        ob = store.get("obligations", rq.ob)
+        toward = f" toward {shown(ob.memo)} ({ob.id})"
+    if payer.startswith("outside:"):
+        return toward
+    return f"{toward}, paid from the {name_of(store, payer)} account"
 
 
 LOAN_DAYS = 28
