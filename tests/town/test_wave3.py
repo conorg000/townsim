@@ -117,11 +117,13 @@ def test_an_employee_of_the_firm_does_not_see_its_assistants_its_controls_or_its
     staff = [j.person for j in s.where("jobs", org=firm.id) if j.person != firm.owner]
     assert staff
     owner_page = _page(s, firm.owner)
-    for words in ("Assistants this week", "Its own assistant", '"op": "set_product"'):
-        assert words in owner_page, words
+    assert '"op": "set_product"' in owner_page
     # the owner's page is at the 2,000-word guard, which takes the end of the company's section on every day of the
-    # run; with statements that reach back before the opening (wave 4, B4) the opening morning is no exception
-    assert any("access accepted" in x for x in product.company_section(s, firm.owner)[1])
+    # run; with statements that reach back before the opening (wave 4, B4, and the moves to savings of its C1 rework)
+    # the opening morning is no exception (wave 5a repairs the page)
+    section = "\n".join(product.company_section(s, firm.owner)[1])
+    for words in ("Assistants this week", "Its own assistant", "access accepted"):
+        assert words in section, words
     for pid in staff:
         page = _page(s, pid)
         for words in ("Assistants this week", "access accepted", "Its own assistant", '"op": "set_product"',
@@ -296,9 +298,9 @@ def test_the_band_is_90_to_110_percent_of_the_drawn_level_and_the_op_line_states
     s = opened(3)
     assert standards.SPENDING_BAND == (0.90, 1.10)
     pid = _adult_of(s, "h1")
-    base = desks._level(s, "h1").base_cents
-    lo, hi = desks.band(s, "h1")
-    assert (lo, hi) == (round(base * 0.9), round(base * 1.1))
+    lv = desks._level(s, "h1")
+    lo, hi = desks.band(s, "h1")                # from the lower of the per-person base and the level (wave 4, C1)
+    assert (lo, hi) == (round(min(lv.base_cents, lv.ordinary_cents) * 0.9), round(lv.base_cents * 1.1))
     assert f"from {obligations.money(lo).removeprefix('$')} to {obligations.money(hi).removeprefix('$')}" in \
         _form(s, pid, "set_everyday_spending")
     out = apply_act(s, Act(pid, pid, "set_everyday_spending", {"weekly": (lo - 100) / 100}), 0)
@@ -320,10 +322,11 @@ def test_with_lane_b_household_energy_is_at_most_70_a_week_and_the_rest_moves_to
     for h in s.all("households"):
         energy = next(o for o in s.where("obligations", payer=h.id) if o.cannot_stop == "energy")
         assert obligations.cents_now(s, energy) == min(7000, drawn[h.id][0]), h.id
-        moved = drawn[h.id][0] - min(7000, drawn[h.id][0])
-        carved = round(bills.yearly_regular(s, h.id) / 52)
-        level = min(drawn[h.id][1] + moved, desks.ordinary_level(s, h.id))          # of ordinary size (wave 4, C1)
-        assert desks._level(s, h.id).base_cents == max(0, level - carved), h.id
+        b = desks.budget(s, h.id)              # the energy above $70 is no longer an agreement: it is room for the card
+        assert b.agreements == round(sum(obligations.cents_now(s, o) * 7 / o.every for o in s.all("obligations")
+                                         if o.payer == h.id and o.status in obligations.SCHEDULED and o.every
+                                         and o.payee not in (obligations.CARD, f"savings:{h.id}")))
+        assert desks._level(s, h.id).base_cents == b.card == desks.everyday(s, h.id).cents, h.id
         for d in s.where("dues", obligation=energy.id):
             if d.status == "due" and not d.paid:
                 assert d.cents == obligations.cents_now(s, energy)

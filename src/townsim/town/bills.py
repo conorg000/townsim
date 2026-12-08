@@ -392,30 +392,11 @@ def yearly_regular(store: Store, account: str) -> int:
 
 
 def _carve(store: Store, cause: str) -> None:
-    """B8: the bills come out of what was drawn. A household's card spending (and the level its band is taken from)
-    is lowered by the weekly equivalent of its regular bills; a shop's weekly rent and running costs by that of its
-    own, at most `CARVE_CAP` of it: a shop's bills are scaled down until their weekly equivalent fits. Dues of either
-    already opened from today and not yet paid are for the lowered amount. The software firm's drawn costs stood for
+    """B8: the bills come out of what was drawn. A household's card level is sized on what is left after them, and
+    more (`desks.budget`, wave 4, C1); a shop's weekly rent and running costs are lowered by the weekly equivalent of
+    its own regular bills, at most `CARVE_CAP` of it: a shop's bills are scaled down until their weekly equivalent
+    fits. Its dues already opened from today and not yet paid are for the lowered amount. The software firm's drawn costs stood for
     none of them: its bills are kept small instead."""
-    from townsim.town import desks
-    for h in store.all("households"):
-        ob = desks.everyday(store, h.id)
-        weekly = round(yearly_regular(store, h.id) / 52)
-        if ob is None or not weekly:
-            continue
-        _lower(store, ob, max(0, ob.cents - weekly), cause)
-        lv = desks._level(store, h.id)
-        if lv is not None:
-            store.set("spending", lv.id, cause, base_cents=max(0, lv.base_cents - weekly))
-        over = weekly - ob.cents                         # bills above the card's level come out of what is saved (C1)
-        for sv in [o for o in store.where("obligations", payer=h.id) if o.memo == desks.SAVINGS_MEMO
-                   and o.status in obligations.SCHEDULED]:
-            if over > 0:
-                cut = min(over, sv.cents)
-                _lower(store, sv, sv.cents - cut, cause)
-                if cut == sv.cents:
-                    store.set("obligations", sv.id, cause, status="stopped", stopped_on=store.day)
-                over -= cut
     for o in store.all("orgs"):
         if o.kind != "shop":
             continue
@@ -441,7 +422,7 @@ def _lower(store: Store, ob, cents: int, cause: str) -> None:
 
 
 def install(store: Store, cause: str = CAUSE) -> None:
-    """The billers, each household's and business's billings, the card spending lowered by them (B8), the bills of
+    """The billers, each household's and business's billings, a shop's running costs lowered by them (B8), the bills of
     the six weeks before day 0, and the insurers' pages. Installing again changes nothing."""
     if installed(store) or store.day != 0:
         return
@@ -645,6 +626,23 @@ def _one_offs(store: Store, day: int, cause: str, past: bool) -> None:
         for pid in adults:              # told that day, as anything that happens to them is
             nid = store.new_id("n", cause)
             store.add("notices", Notice(nid, day, pid, text, seen=past), cause)
+
+
+def one_off_allowance(store: Store, household: str) -> int:
+    """C1 rework, R1: what the one-offs `_one_offs` can send a household cost it in an ordinary week, worked out from
+    the deck, so that it follows the deck: the chance of one in a week, `ONE_OFF`, times the mean cost of each kind the
+    household can draw (one with someone to send its bill; a repair needs a house on a street, the vet a dog on record),
+    each kind drawn equally often."""
+    if not store.has("households", household):
+        return 0
+    h = store.get("households", household)
+    made = {o.kind for o in store.all("orgs") if o.outside}
+    total = 0.0
+    for kind, (role, (lo, hi), _) in ONE_OFFS.items():
+        if role not in made or (kind == "repair" and not h.street) or (kind == "vet" and _dog_owner(store, h) is None):
+            continue
+        total += (lo // 100 + hi // 100 - 1) / 2 * 100 + 25         # `_one_offs`: whole dollars, and 50 cents half the time
+    return round(ONE_OFF * total / len(ONE_OFFS))
 
 
 def event_line(store: Store, sv: Service) -> str:

@@ -711,12 +711,14 @@ class Discount:
 @dataclass
 class SpendingLevel:
     """A household's usual weekly everyday spending when the outside world was installed, and the day it
-    was last changed by the everyday-spending desk (-1: never)."""
+    was last changed by the everyday-spending desk (-1: never); with its card level sized on its budget (wave 4, C1),
+    the per-person base it was drawn beside (`desks.budget`; 0 without one)."""
 
     id: str
     household: str
     base_cents: int
     changed_on: int = -1
+    ordinary_cents: int = 0
 
 
 @dataclass

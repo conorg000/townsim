@@ -11,14 +11,15 @@ lines as records (`PastLines`), drawn from what the store holds at the opening:
 - each bill paid in those weeks (not one covered by credit), by whoever paid it, quoting its reference as a payment
   by hand does;
 - each household's week of food on its shopping day, at the shop it is drawn to (on its own stream), the baskets
-  its budget buys there; each shop's takings from the households beyond the place, day by day around what its
+  it usually buys there (`_usual`); each shop's takings from the households beyond the place, day by day around what its
   standing order sells, less the town's own; and each shop's delivery on Mondays, its standing order at today's
   price;
 - first of all, the balance brought forward on the first day, which is what the account held on the opening morning
   less everything after it, so that the lines add up to that balance. A household that would have been overdrawn
-  then spent the difference on its card (`_spent`).
+  at some point of them moved what it did not keep to its own savings, by hand (`_moves`); a savings account that could
+  not have held its lines had a higher opening balance, set at lane B's install (`raise_savings`).
 
-Nothing here moves money or changes a balance; a statement merges these lines in before the ledger's
+Nothing `write` does moves money or changes a balance; a statement merges these lines in before the ledger's
 (`statement.statement`)."""
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ from townsim.town.store import Store
 
 FOOD = "food"
 TAKINGS_SPREAD = (0.75, 1.25)        # a day's takings from beyond the place, around its share of the week's
-BUDGET_SHARE = 3                     # a household's week of food buys about a third of its food budget in baskets
 
 # the order of a day's lines, as a day's transfers fall: collections, then deliveries, then shopping, then payments
 _COLLECT, _DELIVER, _SHOP, _PAID = range(4)
@@ -78,14 +78,14 @@ class _Lines:
 def _obligations(store: Store, out: _Lines, first: int) -> None:
     from townsim.town.clock import date_text
     from townsim.town.in_use import instalments
-    from townsim.town.obligations import CARD, SCHEDULED, card_memo, instalment_cents
+    from townsim.town.obligations import CARD, SCHEDULED, card_memo, due_cents
     for ob in store.all("obligations"):
         if ob.status not in SCHEDULED or ob.kind == "fee" or not ({ob.payer, ob.payee} & out.keep):
             continue
         by = ob.made_by if store.has("instances", ob.made_by or "") else ""
         for d in instalments(ob, first, -1):
             memo = card_memo(d) if ob.payee == CARD else f"{ob.memo}, due {date_text(d)}"
-            out.move(d, _COLLECT, ob.payer, ob.payee, instalment_cents(ob, max(d, ob.first)), memo, by)
+            out.move(d, _COLLECT, ob.payer, ob.payee, due_cents(store, ob, d, max(d, ob.first)), memo, by)
 
 
 def _fees(store: Store, out: _Lines, first: int) -> None:
@@ -111,21 +111,54 @@ def _baskets(n: int) -> str:
     return f"{n} basket{'' if n == 1 else 's'} of {FOOD}"
 
 
+def _food_shops(store: Store) -> list:
+    return [f for f in store.all("firms") if f.need == FOOD and f.price > 0 and store.ledger.has(f.org)]
+
+
+def _usual(store: Store, b, shops: list):
+    """(shop, baskets, cents) of a buyer's usual week of food: at the shop it last bought from, or one drawn on its own
+    stream; the baskets it wants in a week (`econ.demand`), as many of them as cost no more than it will pay there
+    (its willingness to pay against the shop's price, over the spread of occasions), within its food budget; and what
+    they cost, to the cent (C1, fix round 2: what the household is seen to spend, not a share of its budget)."""
+    import math
+    from statistics import NormalDist
+    from townsim.econ.demand import DemandRule, Household
+    from townsim.town.firms import NEED, NEEDS
+    rng = random.Random(f"past-lines:shop:{store.seed}:{b.id}")
+    shop = next((f for f in shops if f.org == b.last_bought), None) or rng.choice(shops)
+    spec = NEEDS[NEED]
+    wants = Household(b.account, b.size, {}, {}, 0).expected_wants(spec)
+    cap = b.wtp * spec.ref_price * (1 + DemandRule().quality_wtp * (shop.quality - 0.5))
+    sd = spec.wtp_occasion_sd
+    buys = 1 - NormalDist().cdf((math.log(shop.price / cap) + sd * sd / 2) / sd) if cap > 0 else 0.0
+    cents = min(b.budget, round(wants * buys * shop.price))
+    return shop, round(cents / shop.price), cents
+
+
+def usual_food(store: Store, household: str) -> int:
+    """What a household's usual week of food in the place's shops costs (C1 rework, R1); 0 with no shop or buyer."""
+    shops = _food_shops(store)
+    b = next((x for x in store.all("buyers") if x.account == household), None)
+    if not shops or b is None:
+        return 0
+    return _usual(store, b, shops)[2]
+
+
 def _shops(store: Store, out: _Lines, first: int) -> None:
     from townsim.town import firms
-    shops = [f for f in store.all("firms") if f.need == FOOD and f.price > 0 and store.ledger.has(f.org)]
+    shops = _food_shops(store)
     if not shops:
         return
     town: dict[str, int] = {f.org: 0 for f in shops}           # baskets a week the town's households buy there
+    seen: set[str] = set()
     for b in store.all("buyers"):
-        if b.account == firms.OUTSIDE_BUYERS or b.account not in out.keep:
+        if b.account == firms.OUTSIDE_BUYERS or b.account not in out.keep or b.account in seen:
             continue
-        rng = random.Random(f"past-lines:shop:{store.seed}:{b.id}")
-        shop = next((f for f in shops if f.org == b.last_bought), None) or rng.choice(shops)
-        units = max(1, round(b.budget / (BUDGET_SHARE * shop.price)))
+        seen.add(b.account)                                     # a household's first buyer is the one that shops
+        shop, units, _ = _usual(store, b, shops)
         town[shop.org] += units
         for d in range(first, 0):
-            if clock.dow(d) == b.shop_day:
+            if clock.dow(d) == b.shop_day and units:
                 out.move(d, _SHOP, b.account, shop.org, units * shop.price, _baskets(units))
     for f in shops:
         rng = random.Random(f"past-lines:takings:{store.seed}:{f.id}")
@@ -145,39 +178,119 @@ def _shops(store: Store, out: _Lines, first: int) -> None:
                 out.move(d, _SHOP, firms.OUTSIDE_BUYERS, f.org, units * f.price, _baskets(units))
 
 
-def _spent(rows: list[tuple], held: int, brought: int) -> tuple[list[tuple], int]:
-    """A household whose regular lines alone would have it overdrawn when the weeks began, as one whose income runs
-    above what it owes and that held little at the opening: it spent the rest on its card, so that it held then what
-    it holds now (`held`). The extra is spread over its weeks of card purchases, the earliest taking any odd cent.
-    Unchanged without card purchases."""
-    from townsim.town.obligations import CARD
-    card = [k for k, r in enumerate(rows) if r[3] == CARD]
-    if not card:
-        return rows, brought
-    extra = held - brought
-    each, odd = divmod(extra, len(card))
-    rows = list(rows)
-    for n, k in enumerate(card):
-        d, rank, i, other, cents, memo, by = rows[k]
-        rows[k] = (d, rank, i, other, cents - each - (1 if n < odd else 0), memo, by)
-    return rows, held
+MOVE_ROUND = 10000                   # what someone moves to their savings by hand: whole hundreds of dollars
+ONE_MOVE = 150000                    # up to $1,500 in one move; more in two
 
 
-def write(store: Store, cause: str) -> None:
-    """Write each account's lines of the `PAST_WEEKS` weeks before the opening morning (see the module's notes)."""
-    keep = set(accounts(store))
+def _low(rows: list[tuple], held: int) -> int:
+    """The lowest an account whose lines are `rows` and that holds `held` at the end of them held on any day of them,
+    its balance brought forward included."""
+    low = run = held - sum(r[4] for r in rows)
+    for r in sorted(rows):
+        run += r[4]
+        low = min(low, run)
+    return low
+
+
+def _split(cents: int) -> list[int]:
+    half = cents // 2 // MOVE_ROUND * MOVE_ROUND
+    return [cents] if cents <= ONE_MOVE else [half, cents - half]
+
+
+def _moves(store: Store, out: _Lines, opening: dict[str, int], first: int, cause: str) -> None:
+    """C1 rework, R2: a household whose lines alone would have it overdrawn at some point of the weeks took in more
+    over them than it holds now; what it did not keep it moved to its own savings by hand, the day its main wage came,
+    in whole hundreds of dollars: in one move in the last week, or in two (the first in the fourth week) above
+    `ONE_MOVE`, as little as keeps it from below $0. Its savings account is opened if it has none."""
+    from townsim.town import desks
+    from townsim.town.acts import savings_of
+    from townsim.town.statement import MOVED
+    for h in store.all("households"):
+        rows = out.rows.get(h.id, [])
+        held = opening.get(h.id, 0)
+        if _low(rows, held) >= 0:
+            continue
+        savings = savings_of(h.id)
+        wage = desks.wage_day(store, h.id)
+        saver = next((o.made_by for o in store.where("obligations", payer=h.id)
+                      if o.payee == savings and o.made_by), "")
+        adults = [p for p in h.members if store.has("people", p) and store.get("people", p).age >= 18]
+        by = saver if saver in adults else (adults[0] if adults else "")
+
+        def moved(cents: int) -> list[tuple]:
+            parts = _split(cents)
+            weeks = [-1] if len(parts) == 1 else [-5, -1]
+            return [(max(first, 7 * w + (wage - clock.dow(7 * w)) % 7), _PAID, out.n + 1 + k, savings, -part, MOVED, by)
+                    for k, (w, part) in enumerate(zip(weeks, parts))]
+
+        cents, short = 0, None
+        for _ in range(20):                         # each round adds what it still lacks, so this ends in a few
+            lack = -_low(rows + moved(cents), held)
+            if lack <= 0 or (short is not None and lack >= short):
+                break                               # done, or short after the last move, which no move mends
+            short = lack
+            cents += -(-lack // MOVE_ROUND) * MOVE_ROUND
+        if not store.ledger.has(savings):
+            store.open_account(savings, cause)
+        out.keep.add(savings)
+        out.rows.setdefault(savings, [])
+        for day, rank, _, _, minus, memo, who in moved(cents):
+            out.move(day, rank, h.id, savings, -minus, memo, who)
+
+
+SAVED_WEEKS = (20, 150)              # a saver holds about this many weeks of its transfer (wave 4, C1, fix round 2)
+
+
+def _raised(store: Store, account: str, rows: list[tuple], held: int, cause: str) -> None:
+    """C1 rework, R2: a household that saves holds savings: where its savings hold less than its weekly transfer times
+    a number of weeks within `SAVED_WEEKS` drawn on its own stream, they are raised to that; and a savings account that
+    could not have held its lines (that would have been below zero at some point of the weeks) has more still, by
+    whole hundreds of dollars until it never was. Raised as opening balances are set."""
+    from townsim.town import desks
+    from townsim.town.acts import savings_of
+    from townsim.town.obligations import SCHEDULED
+    household = account.removeprefix(savings_of(""))
+    weekly = sum(o.cents for o in store.where("obligations", payer=household) if o.payee == account
+                 and o.memo == desks.SAVINGS_MEMO and o.status in SCHEDULED)
+    weeks = random.Random(f"savings-held:{store.seed}:{household}").randint(*SAVED_WEEKS)
+    more = max(0, -(-(weekly * weeks - held) // MOVE_ROUND) * MOVE_ROUND)
+    low = _low(rows, held + more)
+    if low < 0:
+        more += -(low // MOVE_ROUND) * MOVE_ROUND
+    if more:
+        store.transfer(OPENING, account, more, "opening balance", cause)
+
+
+def _all(store: Store, cause: str) -> tuple[_Lines, dict[str, int]]:
     first = -7 * PAST_WEEKS
-    out = _Lines(keep)
+    out = _Lines(set(accounts(store)))
     _obligations(store, out, first)
     _fees(store, out, first)
     _bills(store, out, first)
     _shops(store, out, first)
     opening = _opening(store)
+    _moves(store, out, opening, first, cause)
+    return out, opening
+
+
+def raise_savings(store: Store, cause: str) -> None:
+    """With lane B, at its install once each household's savings transfer is set (`desks.put_by`): each savings account
+    of a household that saves and holds too little, or that could not have held its weeks before the opening, has its
+    opening balance raised (`_raised`). The opening's subscriptions, written later, only take from a household over
+    those weeks, so that what it moves to savings then is no more than this counts, and the opening moves no money."""
+    from townsim.town.acts import is_savings
+    out, opening = _all(store, cause)
+    for account in accounts(store):
+        if is_savings(account):
+            _raised(store, account, sorted(out.rows[account]), opening.get(account, 0), cause)
+
+
+def write(store: Store, cause: str) -> None:
+    """Write each account's lines of the `PAST_WEEKS` weeks before the opening morning (see the module's notes)."""
+    out, opening = _all(store, cause)
     for account in accounts(store):
         rows = sorted(out.rows[account])
         brought = opening.get(account, 0) - sum(r[4] for r in rows)
-        if brought < 0:
-            rows, brought = _spent(rows, max(0, opening.get(account, 0)), brought)
-        lines = [[first, OPENING, brought, "opening balance", ""]] + [[d, other, c, memo, by]
-                                                                    for d, _, _, other, c, memo, by in rows]
+        lines = [[-7 * PAST_WEEKS, OPENING, brought, "opening balance", ""]] + [[d, other, c, memo, by]
+                                                                              for d, _, _, other, c, memo, by in rows]
         store.add("pastlines", PastLines(account, lines), cause)

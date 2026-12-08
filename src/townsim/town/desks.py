@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import random
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from townsim.town import names, obligations, standards
 from townsim.town.acts import is_instance, name_of_who
@@ -228,8 +228,6 @@ def card_spending(store: Store, cause: str) -> None:
             _set_cents(store, ob, level, cause)
         store.set("obligations", ob.id, cause, payee=obligations.CARD, memo=obligations.EVERYDAY)
         store.add("spending", SpendingLevel(store.new_id("sl", cause), h.id, obligations.cents_now(store, ob)), cause)
-        if lump > level:
-            _to_savings(store, h.id, lump - level, cause)
 
 
 ADULT_WEEK = (170, 260)              # wave 4, C1: an adult's ordinary week of card spending, in dollars
@@ -247,29 +245,101 @@ def ordinary_level(store: Store, household: str) -> int:
 
 
 SAVINGS_MEMO = "standing payment to savings"
+SAVE_NONE = 0.20                     # C1, fix round 2 (R1): one household in five saves nothing,
+SAVE_SHARE = (0.03, 0.20)            # the rest a drawn share of their income,
+SAVING_ROUND = 500                   # rounded down to $5,
+SAVING_LEAST = 1000                  # and nothing under $10 a week
+SLACK_SHARE = (0.02, 0.08)           # what is left in the main account each week, a drawn share of income
+CARD_FLOOR = 0.60                    # a card level is never set below this share of the per-person base
+
+
+class Budget(NamedTuple):
+    """C1 (fix round 2, R1): a household's ordinary week, in cents. `room` is its regular income less its regular
+    agreements (all it pays on a schedule but its card and its savings), its regular bills, its usual food in the
+    place's shops and the allowance for one-off bills; `base` the per-person card draw (`ordinary_level`); `slack` a
+    drawn share of income left in the main account; `savings` what it puts by (`share` of income drawn; 0 for one
+    household in five or where it would come to under $10); `card` its card level, what is left of the room, never
+    below `CARD_FLOOR` of base; `short` what the card level is above the room, where that floor leaves it short."""
+
+    income: int
+    agreements: int
+    bills: int
+    food: int
+    one_offs: int
+    room: int
+    base: int
+    slack: int
+    share: float
+    savings: int
+    card: int
+    short: int
+
+
+def _weekly(store: Store, obs) -> int:
+    return round(sum(obligations.cents_now(store, o) * 7 / o.every for o in obs))
+
+
+def budget(store: Store, household: str) -> Budget:
+    """A household's `Budget` as the store stands; its draws on a stream of its own."""
+    from townsim.town import bills, pastlines
+    from townsim.town.acts import savings_of
+    live = [o for o in store.all("obligations") if o.status in obligations.SCHEDULED and o.every]
+    income = _weekly(store, [o for o in live if o.payee == household])
+    agreements = _weekly(store, [o for o in live if o.payer == household
+                                 and o.payee not in (obligations.CARD, savings_of(household))])
+    regular = round(bills.yearly_regular(store, household) / 52)
+    food = pastlines.usual_food(store, household)
+    one_offs = bills.one_off_allowance(store, household)
+    room = income - agreements - regular - food - one_offs
+    base = ordinary_level(store, household)
+    rng = random.Random(f"household-budget:{store.seed}:{household}")
+    slack = round(income * rng.uniform(*SLACK_SHARE))
+    saves = rng.random() >= SAVE_NONE
+    share = rng.uniform(*SAVE_SHARE) if saves else 0.0
+    savings = min(int(income * share), room - slack - base) // SAVING_ROUND * SAVING_ROUND
+    savings = savings if savings >= SAVING_LEAST else 0
+    floor = round(base * CARD_FLOOR)
+    card = max(floor, (room - slack - savings) // 100 * 100)
+    return Budget(income, agreements, regular, food, one_offs, room, base, slack, share, savings, card,
+                  max(0, card - room))
+
+
+def put_by(store: Store, cause: str) -> None:
+    """With lane B, on day 0, once the bills are in place (`lane_b.install`): each household's card level is set from
+    its `budget`, and the band it may set it within (`band`); and a household that saves puts its savings by each week,
+    by a standing payment of its own to its own savings on the day its main wage comes (Monday without one), stopped or
+    changed as any standing payment is. It has run since before the eight weeks a statement shows before the opening
+    (`pastlines`)."""
+    for h in store.all("households"):
+        ob, lv = everyday(store, h.id), _level(store, h.id)
+        if ob is None or lv is None:
+            continue
+        b = budget(store, h.id)
+        _set_cents(store, ob, b.card, cause)
+        store.set("spending", lv.id, cause, base_cents=b.card, ordinary_cents=b.base)
+        if b.savings:
+            _to_savings(store, h.id, b.savings, cause)
+
+
+def wage_day(store: Store, household: str) -> int:
+    """The weekday a household's main wage comes (its largest in force), Monday (0) without one."""
+    wages = [o for o in store.where("obligations", payee=household) if o.kind == "wage"
+             and o.status in obligations.SCHEDULED]
+    return dow(max(wages, key=lambda o: (o.cents, id_key(o.id))).first) if wages else 0
 
 
 def _to_savings(store: Store, household: str, cents: int, cause: str) -> None:
-    """Wave 4, C1: what was drawn above a household's ordinary card spending goes each week to its own savings, by a
-    standing payment of its own on the day its main wage comes (Monday without one), stopped or changed as any
-    standing payment is. It began as many weeks before the opening (up to `statement.PAST_WEEKS`) as the savings it
-    has paid into hold, so that what its statement shows before the opening adds up."""
     from townsim.town.acts import savings_of
     from townsim.town.statement import PAST_WEEKS
     savings = savings_of(household)
     if not store.ledger.has(savings):
         store.open_account(savings, cause)
-    wages = [o for o in store.where("obligations", payee=household) if o.kind == "wage"
-             and o.status in obligations.SCHEDULED]
-    day = dow(max(wages, key=lambda o: (o.cents, id_key(o.id))).first) if wages else 0
-    first = store.day + (day - dow(store.day)) % 7
+    first = store.day + (wage_day(store, household) - dow(store.day)) % 7
     adults = [p for p in store.get("households", household).members
               if store.has("people", p) and store.get("people", p).age >= obligations.ADULT]
     ob = obligations.create(store, kind="standing", payer=household, payee=savings, cents=cents, first=first, every=7,
                             memo=SAVINGS_MEMO, ends="payer", made_by=adults[0] if adults else "", cause=cause)
-    weeks = min(PAST_WEEKS, store.balance(savings) // cents)
-    if weeks > 0:
-        store.set("obligations", ob, cause, since=first - 7 * weeks)
+    store.set("obligations", ob, cause, since=first - 7 * PAST_WEEKS)
 
 
 def _ordinary_energy(store: Store, household: str, cause: str) -> int:
@@ -525,10 +595,12 @@ def everyday(store: Store, household: str):
 
 def band(store: Store, household: str) -> tuple[int, int]:
     """The least and most a household can set its everyday spending to: `standards.SPENDING_BAND` of its drawn
-    weekly amount."""
+    weekly amount; with its per-person base on record (C1), from the low end of the band of the lower of the two, so
+    that a household that spends well above its base can cut down to it."""
     lv = _level(store, household)
     lo, hi = standards.SPENDING_BAND
-    return round(lv.base_cents * lo), round(lv.base_cents * hi)
+    least = min(lv.base_cents, lv.ordinary_cents) if lv.ordinary_cents else lv.base_cents
+    return round(least * lo), round(lv.base_cents * hi)
 
 
 def _investor_records(store: Store, d) -> list[str]:

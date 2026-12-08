@@ -15,6 +15,7 @@ day, climbs the same ladder, and can be paid by hand.
 
 from __future__ import annotations
 
+import random
 from typing import Iterator, Literal, NamedTuple
 
 from townsim.econ.ledger import Overdraft
@@ -162,6 +163,24 @@ def instalment_cents(ob: Obligation, day: int) -> int:
     return ob.cents
 
 
+CARD_WEEK = (0.88, 1.12)             # a week's card purchases, around the level in force (wave 4, C1)
+
+
+def due_cents(store: Store, ob: Obligation, day: int, priced: int | None = None) -> int:
+    """What the instalment of `ob` on `day` takes: `instalment_cents` (as of `priced`, if given, else `day`); for a
+    week's card purchases, the level in force times a factor within `CARD_WEEK` drawn for the household and the week
+    on a stream of its own, as no two weeks of shopping come to the same (wave 4, C1)."""
+    cents = instalment_cents(ob, day if priced is None else priced)
+    if ob.payee != CARD:
+        return cents
+    week = round(cents * _card_factor(store, ob.payer, day))
+    return week + 1 if week == round(cents * _card_factor(store, ob.payer, day - 7)) else week   # never last week's
+
+
+def _card_factor(store: Store, household: str, day: int) -> float:
+    return random.Random(f"card-week:{store.seed}:{household}:{day}").uniform(*CARD_WEEK)
+
+
 def last_cents(ob: Obligation) -> int:
     """What the last instalment of `ob` is for."""
     return ob.final_cents if ob.final_cents > 0 else ob.cents
@@ -182,7 +201,7 @@ def ensure_due(store: Store, ob_id: str, day: int, cause: str) -> Due:
     due = _find_due(store, ob_id, day)
     if due is None:
         ob = store.get("obligations", ob_id)
-        due = Due(store.new_id("du", cause), ob_id, day, instalment_cents(ob, day))
+        due = Due(store.new_id("du", cause), ob_id, day, due_cents(store, ob, day))
         store.add("dues", due, cause)
         if ob.next_from != -1 and ob.next_from <= day <= store.day:   # the change has come: it is the amount now
             store.set("obligations", ob_id, cause, cents=ob.next_cents, next_cents=0, next_from=-1)
