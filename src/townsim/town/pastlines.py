@@ -10,10 +10,9 @@ lines as records (`PastLines`), drawn from what the store holds at the opening:
   shows them); a subscription's fees from the firm's own records of them (`pastfees`) in place of its fee agreement;
 - each bill paid in those weeks (not one covered by credit), by whoever paid it, quoting its reference as a payment
   by hand does;
-- each household's week of food on its shopping day, at the shop it is drawn to (on its own stream), the baskets
-  it usually buys there (`_usual`); each shop's takings from the households beyond the place, day by day around what its
-  standing order sells, less the town's own; and each shop's delivery on Mondays, its standing order at today's
-  price;
+- the food bought, and each shop's takings and Monday deliveries, as the town shops today (`_bought`): each
+  household's and each outside buyer's week by the one rule of demand, whole baskets at the shops it chooses (or
+  out of town), each shop's standing order as its supplier fills it, on streams of their own (fix round 3, N6, N7);
 - first of all, the balance brought forward on the first day, which is what the account held on the opening morning
   less everything after it, so that the lines add up to that balance. A household that would have been overdrawn
   at some point of them moved what it did not keep to its own savings, by hand (`_moves`); a savings account that could
@@ -33,7 +32,6 @@ from townsim.town.statement import OPENING, PAST_WEEKS, quoted
 from townsim.town.store import Store
 
 FOOD = "food"
-TAKINGS_SPREAD = (0.75, 1.25)        # a day's takings from beyond the place, around its share of the week's
 
 # the order of a day's lines, as a day's transfers fall: collections, then deliveries, then shopping, then payments
 _COLLECT, _DELIVER, _SHOP, _PAID = range(4)
@@ -145,38 +143,109 @@ def usual_food(store: Store, household: str) -> int:
     return _usual(store, b, shops)[2]
 
 
+class _Purse:
+    """What `econ.demand.shop` pays from in `_bought`: no buyer short of money, each sale noted."""
+
+    def __init__(self) -> None:
+        self.sales: list[tuple[str, str, int]] = []
+
+    def balance(self, econ_id: str) -> int:
+        return 10**15
+
+    def transfer(self, src: str, dst: str, cents: int, memo: str, cause: str) -> None:
+        self.sales.append((src, dst, cents))
+
+
+SETTLE = 4                           # weeks the shops trade before the eight, so their shelves are as on any week
+SHORT = "the supplier had no more to send this week"
+FILLED = (0.92, 1.08)                # a week's delivery around what the supplier sends on average
+
+
+def _bought(store: Store, shops: list, first: int) -> tuple[list, list]:
+    """What the shops of the place sold and had delivered in the weeks before the opening, by the rules the town trades
+    by today (fix round 3, N6 and N7), on streams of their own: (day, payer account, payee, cents, baskets) a line a
+    day for each payer and payee, as a day's shopping is paid; and (day, shop, supplier, baskets delivered, ordered)
+    for each Monday's delivery.
+
+    Each buyer of the place (a household's first) and each beyond it shops on its shopping day, its week's wants by the
+    one rule (`firms.shop_today`, `econ.demand.shop`) at today's shops, prices and standing, its habit carried from
+    week to week from the shop it last bought at. Each shop serves as it does today (`econ.firm.Firm`): its standing
+    order delivered each Monday as far as its supplier fills it (`econ.suppliers.Supplier.fill`), as much as its staff
+    can serve in a week, its stock perishing on Sundays. Run from `SETTLE` weeks earlier, so that the first of the
+    weeks finds stock on the shelves."""
+    from townsim.econ.demand import NEEDS, DemandRule, Household, Offering, season_factor, shop
+    from townsim.econ.firm import WeekCounters
+    from townsim.town import firms
+    spec = NEEDS[firms.NEED]
+    offerings = [Offering(f.org, f.need, f.price, f.quality, f.visibility) for f in shops]
+    tills, orders = {}, {}
+    for f in shops:
+        tills[f.org] = firms._firm(store, f)
+        tills[f.org].cohorts, tills[f.org].week = [], WeekCounters()
+        supplier = f.order_supplier or f.last_supplier
+        if store.has("suppliers", supplier):
+            orders[f.org] = (f, store.get("suppliers", supplier), f.order_units or f.last_units)
+    seen: set[str] = set()
+    buyers = []
+    for b in sorted(store.all("buyers"), key=lambda b: (b.account, b.id)):
+        if b.account == firms.OUTSIDE_BUYERS or (b.account not in seen and store.has("households", b.account)):
+            seen.add(b.account)
+            buyers.append(b)
+    habit = {b.id: b.last_bought for b in buyers}
+    sold: dict[tuple[int, str, str], list[int]] = {}
+    delivered = []
+    for d in range(first - 7 * SETTLE, 0):
+        week = clock.week(d)
+        if clock.dow(d) == 0:
+            for org, (f, sp, units) in orders.items():
+                rng = random.Random(f"past-lines:fill:{store.seed}:{week}:{f.id}")
+                got = min(units, round(units * firms._supplier(sp).expected_fill() * rng.uniform(*FILLED)))
+                tills[org].receive(week, got, 0)
+                if d >= first and got > 0:
+                    delivered.append((d, org, sp.org, got, units))
+        today = [b for b in buyers if b.shop_day == clock.dow(d)]
+        accounts = {}
+        households = []
+        for b in today:
+            hid = firms._econ_id(b)
+            accounts[hid] = b.account
+            households.append(Household(hid, b.size, {firms.NEED: b.wtp}, {firms.NEED: b.budget}, 0,
+                                        {firms.NEED: habit[b.id]} if habit[b.id] else {}))
+        season = season_factor(spec, clock.season_week(d)) / season_factor(spec, week)
+        purse = _Purse()
+        if households:
+            shop(purse, households, offerings, tills, spec, DemandRule(), week, season, f"past-lines:{store.seed}",
+                 firms.SHOPPING)
+        for b, hh in zip(today, households):
+            habit[b.id] = hh.last_bought.get(firms.NEED, habit[b.id])
+        for src, dst, cents in purse.sales if d >= first else ():
+            got = sold.setdefault((d, accounts[src], dst), [0, 0])
+            got[0] += cents
+            got[1] += 1
+        if clock.dow(d) == 6:
+            for till in tills.values():
+                till.perish(week)
+                till.week = WeekCounters()
+    return [(d, payer, payee, c, n) for (d, payer, payee), (c, n) in sorted(sold.items())], delivered
+
+
 def _shops(store: Store, out: _Lines, first: int) -> None:
     from townsim.town import firms
     shops = _food_shops(store)
     if not shops:
         return
-    town: dict[str, int] = {f.org: 0 for f in shops}           # baskets a week the town's households buy there
-    seen: set[str] = set()
-    for b in store.all("buyers"):
-        if b.account == firms.OUTSIDE_BUYERS or b.account not in out.keep or b.account in seen:
-            continue
-        seen.add(b.account)                                     # a household's first buyer is the one that shops
-        shop, units, _ = _usual(store, b, shops)
-        town[shop.org] += units
-        for d in range(first, 0):
-            if clock.dow(d) == b.shop_day and units:
-                out.move(d, _SHOP, b.account, shop.org, units * shop.price, _baskets(units))
-    for f in shops:
-        rng = random.Random(f"past-lines:takings:{store.seed}:{f.id}")
-        sold = f.order_units or f.last_units
-        supplier = f.order_supplier or f.last_supplier
-        if sold > 0 and store.has("suppliers", supplier):
-            sp = store.get("suppliers", supplier)
-            name = store.get("orgs", sp.org).name if store.has("orgs", sp.org) else sp.org
-            cents = f.order_cents if f.order_units else firms.unit_price(store, f.id, supplier)
-            for d in range(first, 0):
-                if clock.dow(d) == 0:
-                    out.move(d, _DELIVER, f.org, sp.org, sold * cents, f"{sold} baskets from {name}")
-        daily = max(0, sold - town[f.org]) / 7
-        for d in range(first, 0):
-            units = round(daily * rng.uniform(*TAKINGS_SPREAD))
-            if units > 0:
-                out.move(d, _SHOP, firms.OUTSIDE_BUYERS, f.org, units * f.price, _baskets(units))
+    sales, delivered = _bought(store, shops, first)
+    for d, payer, payee, cents, units in sales:
+        memo = _baskets(units) + (" out of town" if payee == firms.OUT_OF_TOWN else "")
+        out.move(d, _SHOP, payer, payee, cents, memo)
+    for d, org, supplier, got, units in delivered:
+        f = next(x for x in shops if x.org == org)
+        sid = f.order_supplier or f.last_supplier
+        cents = f.order_cents if f.order_units else firms.unit_price(store, f.id, sid)
+        name = store.get("orgs", supplier).name if store.has("orgs", supplier) else supplier
+        memo = f"{got} basket{'' if got == 1 else 's'} from {name}" + (f", of {units} ordered: {SHORT}" if got < units
+                                                                        else "")
+        out.move(d, _DELIVER, org, supplier, got * cents, memo)
 
 
 MOVE_ROUND = 10000                   # what someone moves to their savings by hand: whole hundreds of dollars

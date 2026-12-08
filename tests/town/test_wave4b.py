@@ -1011,3 +1011,75 @@ def test_n5_a_savings_transfer_began_as_many_weeks_back_as_the_savings_hold():
                 assert s.balance(savings_of(h.id)) >= n * ob.cents
                 weeks.add(n)
     assert len(weeks) > 3
+
+
+@pytest.fixture(scope="module")
+def month():
+    """Seeds 1, 3 and 7 opened and run four scripted weeks: each store with the transfers from the opening on."""
+    from townsim.town import pastlines
+    out = {}
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        start = len(s.ledger.transfers)
+        standing = {f.org: (f.last_units, f.last_supplier) for f in pastlines._food_shops(s)}
+        replier = scripted()
+        for _ in range(28):
+            loop.run_day(s, replier, Keys("t"))
+        out[seed] = (s, s.ledger.transfers[start:], standing)
+    return out
+
+
+def test_n6_past_food_is_whole_baskets_at_the_shops_a_household_still_uses(month):
+    """N6. A household's food before the opening is drawn week by week by the rule the town shops by: whole baskets,
+    at the place's shops (or out of town); one that buys in the place in its first four weeks bought there before
+    (the odd basket for one that buys little), and the shop it buys at most is one it bought at before."""
+    from collections import Counter
+    from townsim.town import firms, pastlines, statement as ST
+    for seed, (s, live, _) in month.items():
+        shops = {f.org for f in pastlines._food_shops(s)}
+        for h in s.all("households"):
+            past = Counter()
+            for x in ST.past_lines(s, h.id):
+                m = re.fullmatch(r"(\d+) baskets? of food( out of town)?", x.memo)
+                if m:
+                    assert (x.other in shops) != bool(m.group(2)) and x.cents < 0, (seed, h.id, x)
+                    past[x.other] += int(m.group(1))
+            now = Counter()
+            for t in live:
+                if t.src == h.id and t.dst in shops:
+                    now[t.dst] += int(t.memo.split()[0])
+            if now:
+                assert sum(v for k, v in past.items() if k in shops), (seed, h.id)
+                assert now.most_common(1)[0][0] in past, (seed, h.id, past, now)
+            assert firms.OUTSIDE_BUYERS not in past
+
+
+def test_n7_a_shops_past_takings_are_what_the_live_town_gives_it(month):
+    """N7. Each shop's mean week of takings before the opening is within 10% of its mean over the first four scripted
+    weeks. A week whose delivery the live town cut for a reason the past does not draw (a supplier's shortage told in
+    advance, an event of the deck) or the shop itself changed (an order other than its standing one) is left out, and
+    for a supplier that delivers in part (its expected fill under 1) the margin widens by its expected shortfall: one
+    week's takings at a sold-out shop are its delivery, which varies by that much. The past's deliveries are its
+    standing order at its supplier's expected fill, within the ordinary variation."""
+    from townsim.town import firms, pastlines, statement as ST
+    for seed, (s, live, orders) in month.items():
+        for f in pastlines._food_shops(s):
+            past = ST.past_lines(s, f.org)
+            mean_past = sum(x.cents for x in past if x.cents > 0 and "basket" in x.memo) / 8
+            standing, supplier = orders[f.org]                  # as on the opening morning
+            sp = s.get("suppliers", supplier)
+            fill = firms._supplier(sp).expected_fill()
+            got = [int(x.memo.split()[0]) for x in past if x.cents < 0 and " from " in x.memo and "basket" in x.memo]
+            assert abs(sum(got) / len(got) / (standing * fill) - 1) <= 0.05, (seed, f.org, got)
+            weeks = {k: 0 for k in range(4)}
+            odd = set()
+            for t in live:
+                if t.dst == f.org and "basket" in t.memo and t.t < 28:
+                    weeks[t.t // 7] += t.cents
+                elif t.src == f.org and re.match(r"\d+ baskets? from ", t.memo) and t.t < 28:
+                    m = re.match(r"(\d+) baskets? from .+?(?:, of (\d+) ordered: (.+))?$", t.memo)
+                    if int(m.group(2) or m.group(1)) != standing or "had said" in (m.group(3) or ""):
+                        odd.add(t.t // 7)
+            weeks = {k: v for k, v in weeks.items() if k not in odd}
+            mean_live = sum(weeks.values()) / len(weeks)
+            assert abs(mean_past / mean_live - 1) <= 0.10 + (1 - fill), (seed, f.org, mean_past, mean_live, weeks)
