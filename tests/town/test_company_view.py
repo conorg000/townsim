@@ -29,8 +29,8 @@ def test_company_people_see_instances_week_and_a_run():
     assert head == "TESSALY SOFTWARE"
     shop = next(x for x in lines if x.startswith("  Harlow Springs Food Mart (sub1): subscribed by Tara Russo on Monday "
                                                  "9 March; Business plan, $100.00 every 4 weeks; trial ends"))
-    assert shop.endswith("; 4 runs; 4 letters to the client, 0 from it; 4 payments or orders made; asked of it at "
-                         "sign-up: nothing written.")
+    assert shop.endswith("; in the last four weeks: 4 runs, 4 letters to the client, 0 from it, 4 payments or orders "
+                         "made; asked of it at sign-up: nothing written.")
     assert lines[6].endswith('asked of it at sign-up: "Keep an eye on what comes in and goes out. Tell me…".')
     start = lines.index("Assistants this week (from Monday 16 March):")
     week = lines[start + 1:start + 6]

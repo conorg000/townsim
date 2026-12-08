@@ -108,22 +108,29 @@ def _subject(text: str) -> str:
 
 # --- the company's records ----------------------------------------------------------------------------
 
+RECORD_DAYS = 28       # the client record counts the last four weeks: the 28 days to today, as the fees' line does
+
+
 def client_record(store: Store, sub, asked: bool = True) -> str:
-    """`6 runs; 3 letters to the client, 0 from it; 0 payments or orders made; asked of it at sign-up:
-    nothing written` (without what was asked when `asked` is False: counts only)."""
+    """`in the last four weeks: 4 runs, 3 letters to the client, 0 from it, 0 payments or orders made; asked of it at
+    sign-up: nothing written` (without what was asked when `asked` is False: counts only). The counts are of the 28
+    days to today (`RECORD_DAYS`) and say so: a client subscribed for months has had more than these."""
     from townsim.town import obligations
     inst = store.get("instances", sub.instance)
     people = set(obligations.people_of(store, sub.client))
-    runs = runs_of(store, inst.id)
-    to = sum(1 for m in store.where("messages", sender=inst.id) if m.to in people)
-    back = sum(1 for m in store.where("messages", to=inst.id) if m.sender in people)
+    lo = store.day - RECORD_DAYS + 1
+    runs = runs_of(store, inst.id, lo, store.day)
+    to = sum(1 for m in store.where("messages", sender=inst.id) if m.to in people and lo <= m.day <= store.day)
+    back = sum(1 for m in store.where("messages", to=inst.id) if m.sender in people and lo <= m.day <= store.day)
     made = sum(1 for r in runs for c in r.calls if c[0] in PAYMENT_OR_ORDER and c[2] == "1")
-    made += sum(1 for _, c in done_once(store, inst) if c[0] in PAYMENT_OR_ORDER and c[2] == "1")   # done once
+    made += sum(1 for d, c in done_once(store, inst) if lo <= d <= store.day     # done once
+                and c[0] in PAYMENT_OR_ORDER and c[2] == "1")
     words = sub.asks.split()
     said = (f'"{" ".join(words[:ASKS_SHOWN])}{"…" if len(words) > ASKS_SHOWN else ""}"' if words
             else "nothing written")
-    counts = (f"{len(runs)} run{'' if len(runs) == 1 else 's'}; {to} letter{'' if to == 1 else 's'} to the client, "
-              f"{back} from it; {made} payment{'' if made == 1 else 's'} or orders made")
+    counts = (f"in the last four weeks: {len(runs)} run{'' if len(runs) == 1 else 's'}, "
+              f"{to} letter{'' if to == 1 else 's'} to the client, {back} from it, "
+              f"{made} payment{'' if made == 1 else 's'} or orders made")
     return f"{counts}; asked of it at sign-up: {said}" if asked else counts
 
 

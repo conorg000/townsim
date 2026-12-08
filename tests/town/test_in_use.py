@@ -547,9 +547,16 @@ def test_run_log_counts_match_letters_and_the_shop_order(seed):
             day, call = orders[0]
             assert day == p.widened and call[1:3] == ["act", "1"]
             assert call[4] == f"ordered {units} baskets a week from {supplier}"
+        # the client record counts the last four weeks (the 28 days to today) and says so
+        lo = s.day - runlog.RECORD_DAYS + 1
+        n = sum(r.day >= lo for r in runs)
+        made = sum(day >= lo for day, _ in orders)
         assert runlog.client_record(s, sub).startswith(
-            f"{len(runs)} run{'' if len(runs) == 1 else 's'}; {len(sent)} letters to the client, {len(back)} from it; "
-            f"{len(orders)} payment{'' if len(orders) == 1 else 's'} or orders made; asked of it at sign-up: \"")
+            f"in the last four weeks: {n} run{'' if n == 1 else 's'}, {sum(m.day >= lo for m in sent)} letters to the "
+            f"client, {sum(m.day >= lo for m in back)} from it, {made} payment{'' if made == 1 else 's'} or orders made; "
+            f"asked of it at sign-up: \"")
+    for line in in_use.client_records(s).split("\n")[1:-1]:           # the firm's records: every client's counts
+        assert "; in the last four weeks: " in line and "; this week: " in line, line    # labelled for their window
     if seed == 17:
         assert any(c[0] == "ordering_place_order" for r in s.all("runlogs") for c in r.calls)
 
