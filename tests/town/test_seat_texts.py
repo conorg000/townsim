@@ -39,7 +39,7 @@ Plan: Business. Free trial until Sun 2026-04-05, then $100.00 every 4 weeks, bil
 
 Connected integrations (access is set by the client and enforced by each integration):
 - Bank: Harlow Springs Food Mart business checking {mask}. Read and act, with a spending limit of $780.00 per week.
-- Email: Harlow Springs Food Mart's mailbox. Full access: it can be read, and requests made to the client can be answered from it.
+- Email: Harlow Springs Food Mart's mailbox. Full access.
 - Ordering: supplier orders, stock and sales. Full access.
 - Point of sale: prices. Read only.
 - Payroll: staff and pay. Read only.
@@ -72,6 +72,10 @@ def test_system_text_household_shop_landlord_banker():
         in bank
     assert "- Email: the household's mailbox. Not connected." in bank
     assert "- Loan book: Ashcombe Savings Bank loan book. Full access." in bank
+    # a household's mailbox says what full access answers; a business's does not, for no request reaches it
+    connections.make(s, "p1", s.get("instances", "as5"), "letters:h1", "free", 0, CAUSE)
+    assert ("- Email: the household's mailbox. Full access: it can be read, and requests made to the client can be "
+            "answered from it.") in T.system_text(s, s.get("instances", "as5"))
     for text in (home, lord, bank):
         assert "Harlow Springs" not in text.replace("Harlow Springs Food Mart", "")       # no place is named
     # with nothing connected there is no weekly review

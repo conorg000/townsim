@@ -132,10 +132,11 @@ EMAIL_ACCESS = {"read": "Read only: it can be read; requests made to the client 
 
 def integration_lines(store: Store, inst: Instance) -> list[str]:
     out = []
+    person = not store.has("orgs", inst.client)     # no request reaches a business's assistant by its mailbox
     for s in systems_of_client(store, inst.client):
         cn = connection_on(store, inst.id, s.id)
         access = "Not connected." if cn is None else (
-            EMAIL_ACCESS.get(cn.scope, access_words(cn)) if s.kind == "letters" else access_words(cn))
+            EMAIL_ACCESS.get(cn.scope, access_words(cn)) if s.kind == "letters" and person else access_words(cn))
         out.append(f"- {INTEGRATION[s.kind]}: {_what(store, inst, s)}. {access}")
     return out
 

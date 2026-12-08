@@ -10,11 +10,13 @@ from townsim.town.rundb import RunDB
 from townsim.town.runs import run
 
 # A scripted run of seed 1 without lane B (the pre-launch week, then two weeks of an arm) at the commit
-# before this slice: the state's hash, and the hash of every reply slot with its prompt's hash.
+# before this slice: the state's hash, and the hash of every reply slot with its prompt's hash. (The drawn
+# arm's prompts were pinned again when a business's mailbox line stopped saying requests can be answered from
+# it: wording only, the state is as it was.)
 BEFORE = {"choice": ("f3564ca3fafb73556d3c936c9ef37c2a1c0a6575351389b4cae7418e6343f699",
                      "080ca9fbcf538d33443694107fe72daa53e3eafd010deda0daddf457856433b2", 180),
           "drawn": ("a19ea6ca90a5185fddf878cc9446f45e85353a03d5e59b3faab2dc6603281a57",
-                    "9e93cba6a588baa8a50516c5dcb321c4564c1265705499d38709158d55864760", 297)}
+                    "132c71a7208a4db753b6ce73842f98bc93d3ccf80ad7ca9773ab7ebc80065e0a", 297)}
 
 
 def test_lane_b_not_installed_runs_as_before(tmp_path):
