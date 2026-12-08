@@ -301,7 +301,8 @@ def unstoppable(ob: Obligation) -> str | None:
 
 def name_of(store: Store, account: str) -> str:
     """A household's or org's name; a household's savings `savings`; `outside:lettings` gives
-    `Lettings`, and CARD `Card purchases`; anything else, its id."""
+    `Lettings`, and CARD `Card purchases`; with lane B, `outside:households` (a shop's takings from beyond the place)
+    `Card takings`; anything else, its id."""
     if account == CARD:
         return CARD_NAME
     for table in ("households", "orgs"):
@@ -309,6 +310,10 @@ def name_of(store: Store, account: str) -> str:
             return store.get(table, account).name
     if account.startswith("savings:"):
         return "savings"
+    if account == "outside:households":         # a shop's takings from beyond the place, as its bank shows them
+        from townsim.town import lane_b
+        if lane_b.installed(store):
+            return "Card takings"
     if account.startswith("outside:"):
         rest = account.removeprefix("outside:")
         return rest[:1].upper() + rest[1:]

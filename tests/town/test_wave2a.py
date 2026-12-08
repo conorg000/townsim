@@ -295,8 +295,8 @@ def test_everyday_spending_reads_as_the_households_card_spending_everywhere_it_i
     for where, text in shown.items():
         assert market not in text, (where, text[text.find(market) - 200:text.find(market) + 100])
         assert "regular spending" not in text.lower(), where
-    for where in ("account", "agreements", "memory", "letters"):
-        assert EVERYDAY in shown[where].lower(), (where, shown[where][:600])
+    for where in ("agreements", "memory", "letters"):  # the bank's own read lists no card item: its weeks are its lines
+        assert EVERYDAY in shown[where].lower(), (where, shown[where][:600])        # (wave 4, M5)
     assert "Everyday spending by card (the household's own card spending; not an agreement, nothing to cancel):" in \
         shown["agreements"]
     from townsim.town import seat_ids

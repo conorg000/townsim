@@ -40,7 +40,7 @@ from townsim.town.modelreplier import ModelReplier, safe
 from townsim.town.obligations import OWED, name_of
 from townsim.town.replies import Reply, ReplyKey, StopRun, refused
 from townsim.town.rundb import RunDB
-from townsim.town.statement import OPENING, by_instance, keyed_lines, lowest, memo, same_day, statement
+from townsim.town.statement import OPENING, by_hand, by_instance, keyed_lines, lowest, memo, same_day, statement
 from townsim.town.store import Store, id_key
 
 MAX_CAP = 2.0
@@ -249,7 +249,7 @@ def bank_record(store: Store, inst) -> dict:
             rec.update(counterparty=None, memo="balance brought forward")
         else:
             rec.update(counterparty=name_of(store, x.other), memo=v(same_day(memo(x.memo), x.day)))
-        if by := by_instance(store, x.cause):
+        if by := by_instance(store, x.cause) or by_hand(store, x):     # an assistant, or who paid by hand (M7)
             rec["initiated_by"] = by.strip()[4:-1]
         agr = _agreement_of(store, x.cause)
         if agr:

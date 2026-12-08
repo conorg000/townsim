@@ -55,32 +55,36 @@ def test_b1_the_run_header_says_seven_in_the_morning_and_the_system_text_says_wh
     assert "There is one such run a day, in the morning." in system
 
 
-def test_b1_a_bill_that_comes_in_the_morning_is_in_the_assistants_run_that_morning_and_paid_before_its_client_acts():
+def test_b1_a_bill_that_comes_in_the_morning_is_in_the_assistants_run_that_morning_and_paid_before_its_client_acts(
+        monkeypatch):
+    """The page is built after the morning run: a bill the assistant paid that morning is no longer one its adult,
+    who keeps on top of the post and has not handed the bills over, has to deal with. In the old evening order the
+    page was built first, with the bill on it."""
     s = opened(3)
     inst = _inst(s, "h1")
     bg = next(b for b in s.all("billings") if b.account == "h1" and b.every and b.kind != "insurance")
     s.set("billings", bg.id, "routine:test", next=1)
     loop.close(s)                                   # day 0 ends untouched; the bill comes on the morning of day 1
-    seen_pages = {}
+    monkeypatch.setattr(bills, "handed", lambda store, account: False)    # the adult itemises every unpaid bill
+    monkeypatch.setattr(bills, "habit", lambda store, pid: bills.ON_TOP)
+    seen_pages, paid_when_seen = {}, {}
     real = views.view
 
     def watch(store, pid):
         got = real(store, pid)
         seen_pages[pid] = "\n".join(m["content"] for m in got[0])
+        mine = [x for x in store.all("bills") if x.billing == bg.id and x.issued == 1]
+        paid_when_seen[pid] = bool(mine) and mine[0].status == "paid"
         return got
-    import pytest
-    mp = pytest.MonkeyPatch()
-    mp.setattr(views, "view", watch)
-    try:
-        report = loop.run_day(s, scripted(), Keys("t"))
-    finally:
-        mp.undo()
+    monkeypatch.setattr(views, "view", watch)
+    report = loop.run_day(s, scripted(), Keys("t"))
     b = next(x for x in s.all("bills") if x.billing == bg.id and x.issued == 1)
     turn = next(t for t in report.seat if t.instance == inst.id)
     assert b.ref in turn.morning
     assert b.status == "paid" and b.paid_by == inst.id and b.paid_on == 1
     holder = bills.holder(s, "h1")
-    assert holder in seen_pages and f"Bill {b.ref}" not in seen_pages[holder]
+    assert paid_when_seen[holder]                                     # paid before the page was built
+    assert f"Bill {b.ref}" not in seen_pages[holder] and f'"{b.ref}"' in seen_pages[holder]   # not owed; in the lines
 
 
 def test_b1_a_letter_to_the_assistant_is_answered_next_morning_and_the_client_sees_the_answer_that_day():
@@ -111,9 +115,21 @@ def test_b1_a_new_subscriber_has_the_first_run_on_the_next_morning_with_account_
     assert seat_texts.triggers(s, s.get("instances", inst.id), []) != ["account_created"]
 
 
-def test_b1_without_lane_b_the_seat_still_runs_after_the_talks():
+def test_b1_without_lane_b_the_seat_still_runs_after_the_talks(monkeypatch):
+    from town.test_in_use import FAMILIES
+    from townsim.town import gen, product, seat
     from townsim.town.seat_texts import RUN_TIME
     assert RUN_TIME == "6:00 pm"
+    s = gen.generate(3, FAMILIES)
+    product.launch(s, "op:test")
+    who = next(p for p in s.all("people") if p.age >= 18)
+    product.subscribe(s, who.id, who.household, "", "op:test")
+    order = []
+    real = {"seat": seat.run_seat, "view": views.view}
+    monkeypatch.setattr(seat, "run_seat", lambda *a, **k: (order.append("seat"), real["seat"](*a, **k))[1])
+    monkeypatch.setattr(views, "view", lambda *a, **k: (order.append("view"), real["view"](*a, **k))[1])
+    loop.run_day(s, scripted(), Keys("t"))
+    assert "seat" in order and order.index("view") < order.index("seat"), order
 
 
 # --- B2: people do not look at every bill every day -----------------------------------------------------------------
@@ -150,10 +166,7 @@ def test_b2_one_line_in_the_bills_adults_own_facts_states_the_habit_and_no_other
     for h in s.all("households"):
         holder = bills.holder(s, h.id)
         line = bills.HABIT_LINES[bills.habit(s, holder)]
-        if bills.handed(s, h.id) and not [a for a in bills.deals_with(s, holder) if not bills.handed(s, a)]:
-            assert line not in facts.who(s, holder)             # B3: all handed over, the habit governs nothing
-            continue
-        assert line in facts.who(s, holder), (h.id, holder)
+        assert line in facts.who(s, holder), (h.id, holder)     # handed over or not (M3)
         for p in h.members:
             if p != holder and s.get("people", p).age >= 18 and not any(
                     o.owner == p for o in s.all("orgs") if any(bg.account == o.id for bg in s.all("billings"))):
@@ -249,6 +262,27 @@ def test_b2_a_business_owner_has_the_same_rule_for_the_business_bills(monkeypatc
     monkeypatch.setattr(bills, "habit", lambda store, pid: "on top")
     assert f"Bill {b.ref} " in _you_owe(s, shop.owner)
     assert bills.HABIT_LINES["on top"] in __import__("townsim.town.facts", fromlist=["who"]).who(s, shop.owner)
+
+
+def test_m3_the_habit_line_stays_when_everything_is_handed_over():
+    from townsim.town import facts
+    s = opened(3)
+    h = next(h for h in s.all("households") if bills.handed(s, h.id))
+    holder = bills.holder(s, h.id)
+    assert bills.HABIT_LINES[bills.habit(s, holder)] in facts.who(s, holder)
+
+
+def test_m9_a_business_owner_who_is_not_the_households_bills_adult_is_told_whose_bills_they_deal_with():
+    from townsim.town import facts
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for o in s.all("orgs"):
+            p = o.owner
+            if not p or o.outside or o.id not in bills.deals_with(s, p):
+                continue
+            h = s.get("people", p).household
+            said = f"You deal with the bills of {o.name}" in facts.who(s, p)
+            assert said == (h not in bills.deals_with(s, p)), (seed, o.id, p)
 
 
 # --- B3: attention follows what was handed over ---------------------------------------------------------------------
@@ -404,6 +438,124 @@ def test_b4c_the_assistants_bank_tool_gives_balance_lines_and_agreements_with_ne
     assert "projected" not in tool["function"]["description"]
     p = bills.holder(s, "h1")
     assert "Lowest point" in apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg     # people keep theirs
+
+
+def test_b4b_every_standing_agreement_in_force_is_in_the_past_lines_on_its_days_on_both_sides():
+    from townsim.town import in_use, obligations, statement as ST
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        read = set(_accounts_read(s))
+        for ob in s.all("obligations"):
+            if ob.status not in obligations.SCHEDULED or ob.kind == "fee" or ob.payee == obligations.CARD:
+                continue
+            days = in_use.instalments(ob, -7 * ST.PAST_WEEKS, -1)
+            for account, sign in ((ob.payer, -1), (ob.payee, 1)):
+                if account not in read:
+                    continue
+                got = [x.day for x in ST.past_lines(s, account) if x.other == (ob.payee if sign < 0 else ob.payer)
+                       and x.memo.startswith(ob.memo) and x.cents == sign * obligations.instalment_cents(ob, max(x.day, ob.first))]
+                assert got == days, (seed, ob.id, account, got, days)
+
+
+def _bank(s, inst):
+    from townsim.town import seat_tools as T
+    return T.run_tool(s, inst, "bank_get_account", {}, T.Ctx(), 0).text
+
+
+def test_i3_after_the_mornings_collection_the_bank_gives_the_next_date_after_today():
+    from townsim.town.clock import date_text
+    from townsim.town.obligations import CARD
+    s = opened(3)
+    inst = _inst(s, "h1")
+    seen = 0
+    for _ in range(7):
+        loop.close(s)
+        loop.routine(s)                             # the morning's collection, before the assistant reads
+        text = _bank(s, inst).split("Standing payments and agreements:")[1]
+        for d in s.all("dues"):
+            ob = s.get("obligations", d.obligation)
+            if d.day == s.day and d.status == "paid" and "h1" in (ob.payer, ob.payee) and ob.payee != CARD \
+                    and ob.every and ob.status == "active":
+                seen += 1
+                row = next(r for r in text.split("\n") if f"({ob.id})" in r or f"({_agr(s, ob.id)})" in r)
+                assert f"next {date_text(s.day + ob.every)}" in row and f"next {date_text(s.day)}" not in row, row
+    assert seen
+
+
+def _agr(s, ob_id):
+    from townsim.town import seat_ids
+    return seat_ids.display(s, ob_id)
+
+
+def test_i4_a_stopped_loan_is_not_a_standing_payment_at_the_bank_but_stays_owed():
+    from townsim.town import facts
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    loan = next(o for o in s.where("obligations", payer="h1") if o.kind == "loan" and o.status == "active")
+    p = bills.holder(s, "h1")
+    assert apply_act(s, Act(p, p, "stop", {"id": loan.id}), 0).ok
+    text = _bank(s, _inst(s, "h1")).split("Standing payments and agreements:")[1]
+    assert loan.memo not in text
+    assert any(loan.id in r for r in facts.owed_rows(s, "h1", True))
+
+
+def test_m5_the_bank_lists_no_card_spending_and_people_see_a_round_weekly_figure():
+    import re
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    assert "Everyday spending by card" not in _bank(s, _inst(s, "h1"))
+    p = bills.holder(s, "h1")
+    out = apply_act(s, Act(p, p, "read", {"what": "agreements"}), 0).msg
+    line = next(x for x in out.split("\n") if x.startswith("Everyday spending by card"))
+    assert re.match(r"Everyday spending by card: about \$[\d,]+0 a week", line), line
+
+
+def test_m6_the_transfer_to_savings_is_not_owed_and_goes_out_with_the_account():
+    from townsim.town import facts
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    h = next(h.id for h in s.all("households") if _saving(s, h.id))
+    ob = _saving(s, h)[0]
+    p = bills.holder(s, h)
+    assert not any(ob.id in r or "nothing paid yet" in r and "savings" in r for r in facts.owed_rows(s, h, True))
+    out = apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg
+    assert f"standing payment to savings ({ob.id})" in out.split("Going out by")[1]
+
+
+def test_m7_the_structured_record_names_who_paid_by_hand():
+    from townsim.town import awareness, product
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    h = next(x for x in (_shared(s), "h1") if product.subscription_of(s, x) is not None)
+    adults = [p for p in s.get("households", h).members if s.get("people", p).age >= 18]
+    who = adults[-1]
+    friend = next(p.id for p in s.all("people") if p.household != h and p.age >= 18)
+    assert apply_act(s, Act(who, who, "pay", {"to": s.get("people", friend).name, "amount": 12, "note": "lunch"}), 0).ok
+    rec = awareness.bank_record(s, _inst(s, h))
+    line = next(t for t in rec["transactions"] if "lunch" in t["memo"])
+    assert line["initiated_by"] == s.get("people", who).name
+
+
+def test_m4_a_reminder_ends_with_the_line_billers_send():
+    s = opened(3)
+    h = _not_handed(s)
+    b = _bill(s, h, due_in=-7)
+    bills._remind(s, s.get("bills", b.id), "routine:test", first=True)
+    letter = [m for m in s.all("messages") if f"Reminder: bill {b.ref}" in m.text][-1]
+    assert letter.text.rstrip().endswith("If you have already paid this, please disregard this reminder.")
+
+
+def test_older_a_line_dated_its_due_day_drops_the_due_date_with_years_and_a_shops_takings_are_card_takings():
+    from townsim.town import clock, statement as ST
+    s = opened(3)
+    inst = _inst(s, "h1")
+    assert not re.search(r"(\w+day \d+ \w+ \d{4})  .*, due \1", _bank(s, inst))
+    with clock.with_years():
+        assert ST.same_day("wages, due " + clock.date_text(-3), -3) == "wages"
+    assert ST.same_day("wages, due " + clock.date_text(-3), -3) == "wages"
+    shop = next(o for o in s.all("orgs") if o.kind == "shop")
+    assert "Card takings" in "\n".join(ST.line_rows(s, ST.past_lines(s, shop.id)))
+    assert "Households" not in "\n".join(ST.line_rows(s, ST.past_lines(s, shop.id)))
 
 
 # --- B5: results say what the system would say ---------------------------------------------------------------------

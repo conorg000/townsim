@@ -778,8 +778,11 @@ def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES, rea
     and standing payments in force, and anything at all with arrears; one line each, in id order,
     with the other side, what it is, when it was last paid, when it is next due and its end; at
     most `most`, then a line counting the rest. A standing payment or agreement to someone the
-    account also pays on another line says so (`as well as <id>`)."""
-    obs = [ob for ob in store.where("obligations", **({"payer": account} if out else {"payee": account}))]
+    account also pays on another line says so (`as well as <id>`). A standing payment to its own savings is not
+    owed: it is with the account, among what goes out."""
+    from townsim.town.acts import savings_of
+    obs = [ob for ob in store.where("obligations", **({"payer": account} if out else {"payee": account}))
+           if ob.payee != savings_of(account)]      # money put by is the account's own, not owed (wave 4, M6)
     rows = []
     for ob in obs:
         late, since = arrears(store, ob.id)

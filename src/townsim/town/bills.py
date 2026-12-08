@@ -696,6 +696,9 @@ def routine(store: Store) -> None:
             _remind(store, b, cause, first=False)
 
 
+PAID_ALREADY = "If you have already paid this, please disregard this reminder."     # the line billers end with
+
+
 def _remind(store: Store, b: Bill, cause: str, first: bool) -> None:
     bg = _billing_of(store, b)
     fee = LATE_FEE["business" if _business(store, bg.account) else "household"]
@@ -710,6 +713,7 @@ def _remind(store: Store, b: Bill, cause: str, first: bool) -> None:
         lines = _head(store, bg, f"Second reminder: {'renewal notice' if bg.kind == 'insurance' else 'bill'} {b.ref}")
         lines += [f"{b.ref} was due on {date_text(b.due)} and is still unpaid. Amount owed: {money(owed(b))}, with the "
                   f"late fee of {money(b.fee)} added on {date_text(b.due + REMIND)}.", "", _how(store, bg, b)]
+    lines.append(PAID_ALREADY)                  # as billers write, and the letter may cross a payment (wave 4, M4)
     _send(store, bg, store.day, "\n".join(lines), cause)
 
 
@@ -900,12 +904,24 @@ def deals_with(store: Store, pid: str) -> list[str]:
 
 
 def habit_line(store: Store, pid: str) -> str:
-    """The line among a person's own facts that states their habit with the post, for one who deals with bills not
-    handed to an assistant (B3: where every account they deal with is, the habit governs nothing on their page); ""
-    otherwise, and without bills (lane B)."""
-    if not installed(store) or not [a for a in deals_with(store, pid) if not handed(store, a)]:
+    """The line among a person's own facts that states their habit with the post, for one who deals with bills,
+    handed to an assistant or not (M3: a connection does not change who someone is); "" otherwise, and without bills
+    (lane B)."""
+    if not installed(store) or not deals_with(store, pid):
         return ""
     return HABIT_LINES[habit(store, pid)]
+
+
+def business_line(store: Store, pid: str) -> str:
+    """For one who deals with a business's bills and not their household's (M9): `You deal with the bills of <the
+    business>.`, so that their habit line says whose bills it is about; "" otherwise."""
+    if not installed(store):
+        return ""
+    h = store.get("people", pid).household if store.has("people", pid) else ""
+    mine = [a for a in deals_with(store, pid) if a != h and store.has("orgs", a)]
+    if not mine or h in deals_with(store, pid):
+        return ""
+    return f"You deal with the bills of {' and '.join(store.get('orgs', a).name for a in mine)}."
 
 
 def handed(store: Store, account: str) -> bool:

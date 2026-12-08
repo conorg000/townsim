@@ -239,14 +239,19 @@ def _coming(store: Store, ups: list[Upcoming]) -> list[str]:
     for u in ups:
         when = f"overdue since {date_text(u.day)}" if _overdue(store, u) else date_text(u.day)
         ref = "" if u.other == CARD else f" ({u.obligation})"      # card spending is no agreement: no id (wave 2, B8)
-        rows.append(f"  {when}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)}{ref}")
+        cents = f"about {about(u.cents)}" if u.other == CARD else money(u.cents)   # a week's shopping, as foreseen (M5)
+        rows.append(f"  {when}  {cents}  {name_of(store, u.other)}  {memo(u.memo)}{ref}")
     return rows or ["  nothing"]
 
 
 def same_day(text: str, day: int) -> str:
-    """A memo on a line dated `day` without its `, due <day>`, which the line's date already says."""
-    tail = f", due {date_text(day)}"
-    return text[:-len(tail)] if text.endswith(tail) else text
+    """A memo on a line dated `day` without its `, due <day>`, which the line's date already says: written with its
+    year or without, whichever way dates are written where it is read."""
+    from townsim.town.clock import date_year
+    for when in (date_year(day), date_year(day).rsplit(" ", 1)[0]):
+        if text.endswith(f", due {when}"):
+            return text[:-len(f", due {when}")]
+    return text
 
 
 def line_rows(store: Store, lines: list[Line], reader: str = "") -> list[str]:
@@ -277,34 +282,36 @@ def statement_text(store: Store, st: Statement, reader: str = "") -> str:
 
 def next_due(store: Store, ob) -> tuple[int, bool] | None:
     """(day, overdue) of the next instalment of `ob` still to be taken: its earliest one owed past its day, else the
-    first from today on; None for one with none to come."""
+    first from today on that has not already been taken (this morning's, once collected, is not next: I3); None for
+    one with none to come."""
     from townsim.town.obligations import owed_dues
     owed = sorted(d.day for d in owed_dues(store, ob.id))
     if owed:
         return owed[0], True
     if ob.status not in SCHEDULED:
         return None
+    done = {d.day for d in store.where("dues", obligation=ob.id) if d.day == store.day and d.status in ("paid", "void")}
     if ob.every == 0:
-        return (ob.first, False) if ob.first >= store.day else None
+        return (ob.first, False) if ob.first >= store.day and ob.first not in done else None
     k = max(0, -(-(store.day - ob.first) // ob.every))
     day = ob.first + k * ob.every
+    if day in done:
+        day += ob.every
     return (day, False) if ob.last is None or day <= ob.last else None
 
 
 def standing_rows(store: Store, account: str) -> list[str]:
-    """Each standing payment and agreement in force that `account` pays or is paid, as a bank lists them: what it
-    is, its sum and how often, the other side, and the day of its next payment (or since when it is overdue)."""
-    mine = [ob for ob in store.all("obligations") if account in (ob.payer, ob.payee) and ob.status in SCHEDULED]
+    """Each standing payment and agreement in force (active: one stopped is no longer the bank's to take, I4) that
+    `account` pays or is paid, as a bank lists them: what it is, its sum and how often, the other side, and the day of
+    its next payment (or since when it is overdue). Card spending is not one: its weeks are in the lines (M5)."""
+    mine = [ob for ob in store.all("obligations") if account in (ob.payer, ob.payee) and ob.status == "active"
+            and ob.payee != CARD]
     rows = []
     for ob in [o for o in mine if o.payer == account] + [o for o in mine if o.payer != account]:
         nxt = next_due(store, ob)
         if nxt is None:
             continue
         when = f"overdue since {date_text(nxt[0])}" if nxt[1] else f"next {date_text(nxt[0])}"
-        if ob.payee == CARD:
-            rows.append(f"  Everyday spending by card: about {money(cents_now(store, ob))} a week, totalled on "
-                        f"Saturdays, {when}")
-            continue
         how = "once" if ob.every == 0 else {1: "every day", 7: "every week", 28: "every 4 weeks"}.get(
             ob.every, f"every {ob.every} days")
         party = f"to {name_of(store, ob.payee)}" if ob.payer == account else f"from {name_of(store, ob.payer)}"
@@ -344,6 +351,11 @@ def lowest_line(st: Statement) -> str:
     return f"Lowest point before {date_text(st.until + 1)}: {money(lowest(st))}"
 
 
+def about(cents: int) -> str:
+    """A weekly sum as people think of it (wave 4, M5): to the nearest $10, without cents; `$1,250`."""
+    return f"${round(cents / 1000) * 10:,}"
+
+
 def began(store: Store, ob) -> str:
     """`since Friday 14 March 2025` for one that began before its first instalment here, else
     `first Monday 9 March`."""
@@ -370,7 +382,7 @@ def agreements_text(store: Store, account: str) -> str:
             if ob.status in SCHEDULED:
                 coming = pending_change(store, ob)
                 change = f", {money(coming[0])} from {date_text(coming[1])}" if coming else ""
-                rows.append(f"Everyday spending by card: about {money(cents_now(store, ob))} a week, totalled on "
+                rows.append(f"Everyday spending by card: about {about(cents_now(store, ob))} a week, totalled on "
                             f"Saturdays{change}")
             continue
         if ob.status == "finished" and not [d for d in store.where("dues", obligation=ob.id) if d.status != "void"]:
