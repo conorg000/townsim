@@ -835,6 +835,16 @@ class WorkRule:
 
 
 @dataclass
+class Stance:
+    """An organisation's stance for its staff (the opening in use): it has encouraged them to use the product
+    since day `since` (before day 0)."""
+
+    id: str
+    org: str
+    since: int
+
+
+@dataclass
 class Heard:
     """Something that reached people through a channel of the place on `day` (lane B: `hearing`): of `kind`, in
     the past tense (`text`), for each person in `to`; `about` is what it is about (the one a letter reached, the

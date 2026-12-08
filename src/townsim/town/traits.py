@@ -161,8 +161,9 @@ def rule_against(store: Store, pid: str, org: str) -> str | None:
 
 
 def lines(store: Store, pid: str) -> list[str]:
-    """What a person's own description says of their past, their own aim, whose lead they follow and their
-    workplace's rule; nothing without lane B."""
+    """What a person's own description says of their past, their own aim, whose lead they follow, their
+    workplace's rule and, in a run opened in use, their workplace's stance on the product (`in_use.stance_lines`);
+    nothing without lane B."""
     if not store.has("traits", pid):
         return []
     t = store.get("traits", pid)
@@ -182,4 +183,7 @@ def lines(store: Store, pid: str) -> list[str]:
             out.append(f"Your rule at {name}: {rule.text}.")
         else:
             out.append(f"A rule at {name}, where you work: {rule.text}.")
+    if store.all("stances"):
+        from townsim.town import in_use
+        out += in_use.stance_lines(store, pid)
     return out
