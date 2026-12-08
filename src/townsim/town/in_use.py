@@ -605,7 +605,6 @@ ASKED_SHOP = "set the weekly order from what sold, up to the limit, and report w
 ASKED_SHOP_FULL = "set the weekly order from what sold, and report what I ordered"
 
 LETTERS_FROM = -28              # the weekly letters of the last four weeks before day 0
-LETTER_LINES = 6                # at most this many lines in each part of a weekly letter
 MEMORY_WORDS = 150
 MEMORY_ITEMS = 6
 ACCESS = {"read": "read only", "free": "full access"}
@@ -738,16 +737,14 @@ def item(way: str, cents: int, who: str, what: str, own: str) -> str:
 
 
 def _lines(rows: list, own: str = "") -> list[str]:
+    """Every item due, one line each: a writer lists the whole of what they list."""
     from townsim.town import seat_ids
-    shown = [f"- {seat_ids.day(d)}: {item(way, c, who, what, own)}" for d, way, c, who, what in rows]
-    if len(shown) > LETTER_LINES:
-        shown = shown[:LETTER_LINES - 1] + [f"- and {len(shown) - LETTER_LINES + 1} more."]
-    return shown
+    return [f"- {seat_ids.day(d)}: {item(way, c, who, what, own)}" for d, way, c, who, what in rows]
 
 
 def weekly_letter(store: Store, client: str, day: int) -> str:
     """The weekly letter of a client's assistant on its review day before the opening: what its obligations had due
-    out and in in the week to `day`, at most six lines each, then what is due the week after; a shop's adds its
+    out and in in the week to `day`, every item listed, then what is due the week after; a shop's adds its
     standing order for the Monday after. Records only: no balance (there is no ledger before day 0) and no advice."""
     from townsim.town import seat_ids
     from townsim.town.obligations import name_of

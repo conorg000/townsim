@@ -450,10 +450,12 @@ def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
                 if not x.startswith("- "):
                     break
                 body.append(x)
-            assert len(body) <= in_use.LETTER_LINES
+            lo, hi = (m.day + 1, m.day + 7) if part == "Coming up" else (m.day - 6, m.day)
+            way = {"Due out": ("out",), "Due in": ("in",), "Coming up": ("out", "in")}[part]
+            rows = in_use._due(s, inst.client, lo, hi)
+            assert len(body) == sum(1 for r in rows if r[1] in way), (part, m.text)
             for x in body:
-                if x.startswith("- and "):
-                    continue
+                assert not x.startswith("- and "), m.text                # every item due is listed
                 got = _LINE.match(x)
                 assert got, x
                 day = _iso_day(got.group(2))
