@@ -211,7 +211,7 @@ def _check_pay(store: Store, act: Act) -> str | None:
     if refund is not None:
         return firm_money.refund_problem(store, refund, cents) or _short_of(store, source, cents)
     from townsim.town import bills
-    if bills.takes(store, source, payee) and not (isinstance(ref, str) and store.has("obligations", ref)):
+    if _to_bills(store, act, source, payee, ref):
         return bills.ref_problem(store, source, payee, ref) or _short_of(store, source, cents)   # a bill (wave 2, B)
     if ref is not None:
         if not (isinstance(ref, str) and store.has("obligations", ref)
@@ -221,6 +221,20 @@ def _check_pay(store: Store, act: Act) -> str | None:
             return (f"'{shown(ref)}' is not the id of anything you owe {name}. "
                     + _what_is_owed(store, act.args.get("to"), payee, owed, "You owe {them}"))
     return _short_of(store, source, cents)
+
+
+def _to_bills(store: Store, act: Act, source: str, payee: str, ref: Any) -> bool:
+    """Whether a payment to a biller of the payer's is counted toward its bills (wave 2, B): when it names one of
+    them by reference, or names nothing and nothing else is owed to the payee; a payment toward nothing, or one naming
+    nothing while something else is owed (a task's arrears and the like), goes as it did before bills."""
+    from townsim.town import bills
+    if not bills.takes(store, source, payee) or _toward_nothing(act):
+        return False
+    if isinstance(ref, str) and store.has("obligations", ref):
+        return False
+    if not _scheduled(store, source, payee):
+        return True
+    return bills.named(store, source, payee, ref, _note(act.args.get("note"))) is not None
 
 
 def _scheduled(store: Store, payer: str, payee: str) -> list:
@@ -291,7 +305,7 @@ def _do_pay(store: Store, act: Act, cause: str) -> str:
         obligations.pay(store, source, payee, cents, firm_money.refund_memo(store, refund), cause, match=False)
         return f"Refunded {money(cents)} to {name} ({firm_money.refund_memo(store, refund)})."
     from townsim.town import bills
-    if bills.takes(store, source, payee) and not (isinstance(ref, str) and store.has("obligations", ref)):
+    if _to_bills(store, act, source, payee, ref):
         return bills.pay(store, source, payee, cents, act.args.get("for"), note, act.actor, cause,
                          memo=quoted(note) if note else None)        # a payment to a biller (wave 2, B)
     if _toward_nothing(act):                       # a gift or a bonus: counted toward nothing

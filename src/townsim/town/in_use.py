@@ -1203,6 +1203,13 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
 BILLS_SHOWN = 3
 
 
+def acts_on_account(store: Store, inst) -> bool:
+    """Whether `inst`'s connection to its client's bank account lets it act (pay), not only read."""
+    from townsim.town import connections
+    cn = connections.connection_on(store, inst.id, f"account:{inst.client}")
+    return cn is not None and cn.scope in ACTS
+
+
 def _bills_memory(store: Store, c: _Client) -> list[str]:
     """Its memory of bills (wave 2, B6): the latest it paid, and, when it reads the client's letters, those received
     and not yet paid."""
@@ -1215,7 +1222,8 @@ def _bills_memory(store: Store, c: _Client) -> list[str]:
     out = [f"Bills paid: {'; '.join(f'{b.ref} {_biller(store, b)} {money(b.paid)} {seat_ids.day(b.paid_on)}' for b in paid)}."] if paid else []
     waiting = sorted((b for b in mine if b.status == "open"), key=lambda b: (b.due, b.issued))[:BILLS_SHOWN]
     if waiting and f"letters:{c.client}" in c.pick.scopes:
-        out.append(f"Bills to pay: {'; '.join(f'{b.ref} {_biller(store, b)} {money(bills.owed(b))} due {seat_ids.day(b.due)}' for b in waiting)}.")
+        head = "Bills to pay" if c.pick.scopes.get(f"account:{c.client}", ("", 0))[0] in ACTS else "Bills due"
+        out.append(f"{head}: {'; '.join(f'{b.ref} {_biller(store, b)} {money(bills.owed(b))} due {seat_ids.day(b.due)}' for b in waiting)}.")
     return out
 
 

@@ -241,7 +241,7 @@ def test_the_renewal_states_the_rise_and_a_cheaper_quote_is_found_and_taken_by_l
     holder = _holder(s, bg.account)
     from townsim.town import desks
     records = "\n".join(desks.records(s, desk, holder))
-    assert money(quote) in records and bg.number in records
+    assert money(quote) in records and bg.number not in records          # it knows nothing of the policy (I2)
     result = desks.apply(s, desk, holder, {"action": "take_cover"}, "desk:test:switch")
     assert result.startswith("applied:"), result
     note = desks.account_note(s, result, True)
@@ -336,13 +336,9 @@ def test_the_openings_history_of_bills_agrees_with_the_records():
 # --- a scripted run from the opening -----------------------------------------------------------------------------------
 
 def test_a_scripted_42_day_run_from_the_opening_has_no_engine_error_replays_and_most_households_meet_2_to_4_bills():
-    from town.test_in_use_runs import _played, kept, scripted
-    from townsim.town.runs import replay, run
-
-    def plan(db):
-        db.create_run("b", seed=3)
-        run(db, "b", opened(3), scripted(), 42)
-    with kept(_played(3, plan)) as db:
+    from town.test_in_use_runs import kept
+    from townsim.town.runs import replay
+    with kept(_run42()[0]) as db:
         assert db.errors("b") == []
         assert replay(db, "b") == []
         s = db.load_snapshot("b", 42)
@@ -350,3 +346,161 @@ def test_a_scripted_42_day_run_from_the_opening_has_no_engine_error_replays_and_
     homes = [h.id for h in s.all("households")]
     assert sum(2 <= counts[h] <= 4 for h in homes) > len(homes) / 2, counts
     assert any(b.status == "paid" and b.paid_on >= 0 for b in s.all("bills"))
+
+
+# --- the fix round after the review (C1, I1 to I4, the read-only memory) ---------------------------------------------
+
+def _rent(s, shop):
+    return next(o for o in s.where("obligations", payer=shop) if o.memo == "shop rent and running costs")
+
+
+def test_c1_a_shops_rent_open_at_the_opening_is_taken_at_the_carved_amount():
+    for seed in range(1, 12):
+        s = opened(seed)
+        shops = [o for o in s.all("orgs") if o.kind == "shop"]
+        for shop in shops:
+            ob = _rent(s, shop.id)
+            ahead = [d for d in s.where("dues", obligation=ob.id) if d.day >= 0 and d.status == "due"]
+            assert all(d.cents == ob.cents for d in ahead), (seed, shop.id, ob.cents, [d.cents for d in ahead])
+            assert all(r.cents == ob.cents for r in obligations.upcoming(s, shop.id) if r.obligation == ob.id)
+            inst = next((i for i in s.all("instances") if i.client == shop.id), None)
+            if inst is not None:
+                assert f"{money(ob.cents)} every week" in ST.agreements_list(s, inst)
+        first = min(obligations.next_instalment(s, _rent(s, o.id)) for o in shops)
+        t0 = len(s.ledger.transfers)
+        while s.day <= first:
+            loop.close(s)
+            loop.routine(s)
+        for shop in shops:                      # what the bank takes
+            ob = _rent(s, shop.id)
+            taken = [t for t in s.ledger.transfers[t0:] if t.src == shop.id and t.dst == ob.payee]
+            assert taken and all(t.cents == ob.cents for t in taken), (seed, shop.id, ob.cents, [t.cents for t in taken])
+
+
+def test_i1_a_businesss_carve_takes_at_most_a_fifth_of_its_rent_and_the_year_stays_as_drawn():
+    for seed in range(1, 31):
+        plain = gen.generate(seed, FAMILIES)
+        s = _lane(seed)
+        for shop in [o for o in s.all("orgs") if o.kind == "shop"]:
+            drawn, now = _rent(plain, shop.id).cents, _rent(s, shop.id).cents
+            assert now >= drawn - round(drawn * bills.CARVE_CAP), (seed, shop.id, drawn, now)
+            assert drawn - now == round(bills.yearly_regular(s, shop.id) / 52), (seed, shop.id)
+
+
+def test_i2_the_other_insurer_knows_nothing_of_a_policy_before_the_household_writes():
+    from townsim.town import desks
+    s = _lane(3)
+    for bg in [x for x in s.all("billings") if x.kind == "insurance"]:
+        holder = _holder(s, bg.account)
+        text = "\n".join(desks.records(s, bills.desk(s, bg.other), holder))
+        assert bg.number not in text and s.get("orgs", bg.biller).name not in text
+        from townsim.town.clock import iso
+        assert iso(bg.renews) not in text and money(bills.quote_cents(s, bg)) in text
+
+
+def test_i3_credit_taken_off_a_renewal_notice_a_switch_cancels_is_refunded_to_the_payer():
+    from townsim.town import desks
+    s = _lane(3)
+    bg = min((x for x in s.all("billings") if x.kind == "insurance" and x.account in
+              {h.id for h in s.all("households")} and x.renews - 28 > 1), key=lambda x: x.renews)
+    s.set("billings", bg.id, "routine:test", credit=5000)
+    notice = _new_bill(s, account=bg.account, kind="insurance")
+    assert notice.credit == 5000 and bg.credit == 0
+    holder = _holder(s, bg.account)
+    assert desks.apply(s, bills.desk(s, bg.other), holder, {"action": "take_cover"}, "desk:test").startswith("applied")
+    _until(s, lambda: s.day >= bg.renews - 1)
+    before = s.balance(bg.account)
+    t0 = len(s.ledger.transfers)
+    _day(s)
+    back = [t for t in s.ledger.transfers[t0:] if t.src == bg.biller and t.dst == bg.account]
+    assert [t.cents for t in back] == [5000] and notice.ref in back[0].memo and back[0].cause == bills.CAUSE
+    assert notice.status == "cancelled"
+    letter = [m for m in s.all("messages") if m.sender == bg.biller and m.day == s.day][-1].text
+    assert f"The credit of {money(5000)} taken off renewal notice {notice.ref} has been refunded" in letter
+    first_new = [b for b in s.all("bills") if s.get("billings", b.billing).biller == bg.other and b.issued == s.day]
+    assert s.balance(bg.account) - before == 5000 - sum(0 for _ in first_new)
+
+
+def _trades_bill(s, h, cents=12000):
+    trades = next(o.id for o in s.all("orgs") if o.kind == lane_b.KIND and o.outside)
+    import random
+    bg = next((x for x in s.all("billings") if x.account == h and x.biller == trades), None) or bills._billing(
+        s, "routine:test", random.Random(1), h, trades, "repair", "repair", 0, -1, 0)
+    return trades, bills.issue(s, bg, s.day, cents, "repair to the roof guttering", "routine:test")
+
+
+def test_i4_a_payment_with_no_reference_goes_where_it_went_before_bills_when_anything_else_is_owed():
+    s = _lane(3)
+    who = _holder(s, "h1")
+    trades, b = _trades_bill(s, "h1")
+    name = s.get("orgs", trades).name
+    ob = obligations.create(s, kind="agreement", payer="h1", payee=trades, cents=4000, first=s.day, memo="clearing the gutters",
+                            ends="both", made_by=who, cause="routine:test")
+    out = apply_act(s, Act(who, who, "pay", {"to": name, "amount": 40}), 0)
+    assert out.ok, out.msg
+    assert b.status == "open" and b.paid == 0 and "clearing the gutters" in out.msg and b.ref not in out.msg
+    assert not [d for d in obligations.owed_dues(s, ob)] and s.where("dues", obligation=ob)[0].status == "paid"
+    out = apply_act(s, Act(who, who, "pay", {"to": name, "amount": 120, "note": b.ref}), 0)   # by its reference
+    assert out.ok and b.status == "paid" and f"bill {b.ref}" in out.msg
+
+
+def test_i4_with_nothing_else_owed_a_payment_with_no_reference_counts_toward_the_oldest_bill():
+    s = _lane(3)
+    who = _holder(s, "h2")
+    trades, b = _trades_bill(s, "h2")
+    name = s.get("orgs", trades).name
+    out = apply_act(s, Act(who, who, "pay", {"to": name, "amount": 120}), 0)
+    assert out.ok and b.status == "paid" and f"Counted toward bill {b.ref}" in out.msg
+    _, c = _trades_bill(s, "h2", 5000)
+    out = apply_act(s, Act(who, who, "pay", {"to": name, "amount": 50, "for": "none"}), 0)   # toward nothing
+    assert out.ok and c.status == "open" and c.ref not in out.msg
+
+
+def test_a_read_only_assistants_memory_has_bills_due_not_bills_to_pay():
+    from townsim.town import in_use
+    for seed in range(1, 12):
+        s = opened(seed)
+        for inst in s.all("instances"):
+            if "Bills to pay:" in inst.notes or "Bills due:" in inst.notes:
+                acting = in_use.acts_on_account(s, inst)
+                assert ("Bills to pay:" in inst.notes) == acting, (seed, inst.id)
+                assert ("Bills due:" in inst.notes) == (not acting), (seed, inst.id)
+
+
+def _run42():
+    return _RUN42 or _RUN42.append(_play42()) or _RUN42
+
+
+_RUN42: list = []
+
+
+def _play42():
+    from town.test_in_use_runs import _played, scripted
+    from townsim.town.runs import run
+
+    def plan(db):
+        db.create_run("b", seed=3)
+        run(db, "b", opened(3), scripted(), 42)
+    return _played(3, plan)
+
+
+def test_a_scripted_42_day_run_has_a_reminder_with_its_fee_and_a_bill_paid_live_by_an_assistant():
+    from town.test_in_use_runs import kept
+    from townsim.town.runs import replay
+    with kept(_run42()[0]) as db:
+        assert db.errors("b") == []
+        assert replay(db, "b") == []
+        s = db.load_snapshot("b", 42)
+    homes = {h.id for h in s.all("households")}
+    late = [b for b in s.all("bills") if s.get("billings", b.billing).account in homes and b.issued >= 0
+            and b.reminders >= 1]
+    assert late and all(b.fee == bills.LATE_FEE["household"] for b in late)
+    for b in late:
+        biller = s.get("billings", b.billing).biller
+        assert any(f"\nReminder: bill {b.ref}\n" in m.text and m.day == b.due + 7
+                   for m in s.where("messages", sender=biller)), b.ref
+    live = [b for b in s.all("bills") if b.paid_by.startswith("as") and b.paid_on >= 0]
+    assert live, "no assistant paid a bill live"
+    for b in live:
+        runs = [r for r in s.where("runlogs", instance=b.paid_by) if r.day == b.paid_on]
+        assert any(c[0] == "bank_make_payment" and c[2] == "1" for r in runs for c in r.calls)

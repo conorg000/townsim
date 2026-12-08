@@ -515,7 +515,7 @@ def test_memory_file_within_limits_and_dated(seed):
         assert 0 < len(text.split()) <= in_use.MEMORY_WORDS
         lines = text.split("\n")
         assert lines[0].startswith("Client: ") and lines[1].startswith("Connected: ")
-        past = "\n".join(x for x in lines if not x.startswith("Bills to pay: "))    # bills' due dates are ahead (B6)
+        past = "\n".join(x for x in lines if not x.startswith(("Bills to pay: ", "Bills due: ")))   # due dates ahead (B6)
         days = [_iso_day(m.group(2)) for m in _SHOWN_DAY.finditer(past)]
         assert days and all(pr.launched <= x < 0 for x in days)
         assert not _STORE_ID.search(text), text

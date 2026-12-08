@@ -1,6 +1,7 @@
 """A scripted stand-in for an instance, for tests: no model is called.
 
 Each run it reads its client's bank account (or, with none connected, searches the directory),
+pays a bill in the day's letters as the letter says (lane B) when a payment tool is offered,
 emails the one who opened the account, pays the firm $5 when a payment tool is offered,
 schedules a weekly follow-up once, then ends. With lane B, on its first run for a shop whose bank and
 ordering it may act on, it then searches the web, creates a task to advertise the shop, finds a food
@@ -15,6 +16,9 @@ import re
 from townsim.town.clock import iso
 
 
+_BILL = re.compile(r"make a payment to (.+?) for \$([\d,]+\.\d\d) and quote the reference ([A-Z]-\d{6})")
+
+
 def _step(messages: list[dict]) -> int:
     return len([m for m in messages if m.get("role") == "tool"])
 
@@ -27,6 +31,10 @@ def tool_fn(key, messages: list[dict], tools: list[dict]) -> dict | str | None:
         plan.append({"name": "bank_get_account", "arguments": {}})
     else:
         plan.append({"name": "search_directory", "arguments": {"query": "household"}})
+    bill = _BILL.search(morning)
+    if "bank_make_payment" in names and bill:          # with lane B: a bill in today's letters, paid as it says
+        plan.append({"name": "bank_make_payment", "arguments": {
+            "to": bill.group(1), "amount": float(bill.group(2).replace(",", "")), "memo": bill.group(3)}})
     by = re.search(r"\nAccount opened: .+?, by (.+)\n", system)
     if by:
         plan.append({"name": "send_email", "arguments": {"to": by.group(1), "body": "I have read your account today."}})

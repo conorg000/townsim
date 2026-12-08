@@ -45,6 +45,7 @@ SEASON = {7: 1.2, 8: 1.2, 9: 1.2, 10: 1.0, 11: 1.0, 12: 1.0, 1: 0.85, 2: 0.85, 3
 PREFIX = {"water": "W", "county": "R", "phone": "T", "insurer": "P", "dentist": "D", "vet": "V", "trades": "S"}
 KINDS = ("water", "county", "phone", "insurer", "dentist", "vet")      # the billers' kinds (their desks' too)
 REGULAR = ("water", "rates", "phone", "insurance")
+CARVE_CAP = 0.20                    # a shop's bills take at most a fifth of its weekly rent and running costs (B8)
 SHOWN = 4
 
 ONE_OFFS = {
@@ -268,14 +269,16 @@ def yearly_regular(store: Store, account: str) -> int:
 def _carve(store: Store, cause: str) -> None:
     """B8: the bills come out of what was drawn. A household's card spending (and the level its band is taken from)
     is lowered by the weekly equivalent of its regular bills; a shop's weekly rent and running costs by that of its
-    own. The software firm's drawn costs stood for none of them: its bills are kept small instead."""
+    own, at most `CARVE_CAP` of it: a shop's bills are scaled down until their weekly equivalent fits. Dues of either
+    already opened from today and not yet paid are for the lowered amount. The software firm's drawn costs stood for
+    none of them: its bills are kept small instead."""
     from townsim.town import desks
     for h in store.all("households"):
         ob = desks.everyday(store, h.id)
         weekly = round(yearly_regular(store, h.id) / 52)
         if ob is None or not weekly:
             continue
-        store.set("obligations", ob.id, cause, cents=max(0, ob.cents - weekly))
+        _lower(store, ob, max(0, ob.cents - weekly), cause)
         lv = desks._level(store, h.id)
         if lv is not None:
             store.set("spending", lv.id, cause, base_cents=max(0, lv.base_cents - weekly))
@@ -284,9 +287,23 @@ def _carve(store: Store, cause: str) -> None:
             continue
         ob = next((x for x in store.where("obligations", payer=o.id) if x.memo == "shop rent and running costs"
                    and x.status in obligations.SCHEDULED), None)
+        if ob is None:
+            continue
+        cap, yearly = round(ob.cents * CARVE_CAP), yearly_regular(store, o.id)
+        if yearly > cap * 52:
+            for bg in [x for x in store.all("billings") if x.account == o.id and x.kind in REGULAR]:
+                store.set("billings", bg.id, cause, cents=bg.cents * cap * 52 // yearly)
         weekly = round(yearly_regular(store, o.id) / 52)
-        if ob is not None and weekly:
-            store.set("obligations", ob.id, cause, cents=max(0, ob.cents - weekly))
+        if weekly:
+            _lower(store, ob, ob.cents - weekly, cause)
+
+
+def _lower(store: Store, ob, cents: int, cause: str) -> None:
+    """`ob` for `cents` from today: its amount, and each due of it opened from today and not yet paid toward."""
+    store.set("obligations", ob.id, cause, cents=cents)
+    for d in store.where("dues", obligation=ob.id):
+        if d.day >= store.day and d.status == "due" and not d.paid:
+            store.set("dues", d.id, cause, cents=cents)
 
 
 def install(store: Store, cause: str = CAUSE) -> None:
@@ -527,13 +544,18 @@ def _renew(store: Store, bg: Billing, cause: str) -> None:
     lines = _head(store, bg, f"Policy {bg.number} ends on {date_year(store.day)}")
     lines.append(f"We have been told that your {bg.what} moves to {_org_name(store, new_insurer)} from "
                  f"{date_year(store.day)}.")
-    if notice is not None and notice.status == "open":
+    if notice is not None and notice.status != "cancelled":
         store.set("bills", notice.id, cause, status="cancelled")
         lines.append(f"Renewal notice {notice.ref} is cancelled: nothing is owed on it.")
-    if notice is not None and notice.paid:
-        store.transfer(old_insurer, bg.account, notice.paid, f"refund of renewal notice {notice.ref}", cause)
-        store.set("bills", notice.id, cause, status="cancelled")
-        lines.append(f"The {money(notice.paid)} paid on renewal notice {notice.ref} has been refunded to your account.")
+        if notice.paid:
+            store.transfer(old_insurer, bg.account, notice.paid, f"refund of renewal notice {notice.ref}", cause)
+            lines.append(f"The {money(notice.paid)} paid on renewal notice {notice.ref} has been refunded to your "
+                         f"account.")
+        if notice.credit:               # credit from an earlier payment, taken off the notice (review I3)
+            store.transfer(old_insurer, bg.account, notice.credit, f"refund of credit on renewal notice {notice.ref}",
+                           cause)
+            lines.append(f"The credit of {money(notice.credit)} taken off renewal notice {notice.ref} has been "
+                         f"refunded to your account.")
     if bg.credit:
         store.transfer(old_insurer, bg.account, bg.credit, f"refund of credit on policy {bg.number}", cause)
         lines.append(f"The credit of {money(bg.credit)} on your policy has been refunded to your account.")
@@ -715,14 +737,13 @@ def records(store: Store, d, writer: str) -> list[str]:
             rem = f"; reminders sent {b.reminders}" if b.reminders else ""
             out.append(f"  - {b.ref}, issued {iso(b.issued)}, {b.what}: {money(b.cents)}"
                        + (f", less credit {money(b.credit)}" if b.credit else "") + f", due {iso(b.due)}; {state}{fee}{rem}.")
-    for bg in rows:
-        if bg.biller != d.org and bg.other == d.org and bg.kind == "insurance":
-            taken = " (the correspondent has asked to take it)" if bg.switch == d.org else ""
-            out.append(f"- Quote for {obligations.name_of(store, bg.account)}: {bg.what} as their policy "
-                       f"{bg.number} with {_org_name(store, bg.biller)}, which renews {iso(bg.renews)}: "
-                       f"{money(quote_cents(store, bg))} a year from that day{taken}.")
     head = [f"Accounts and policies of the correspondent's with {_org_name(store, d.org)}:"] if out else [
         f"The correspondent holds no account or policy with {_org_name(store, d.org)}."]
+    for bg in rows:                     # an insurer knows nothing of cover held elsewhere: only what it would quote
+        if bg.biller != d.org and bg.other == d.org and bg.kind == "insurance":
+            taken = "; the correspondent has asked to take it" if bg.switch == d.org else ""
+            out.append(f"- Quote for {obligations.name_of(store, bg.account)}, {bg.what} for a year: "
+                       f"{money(quote_cents(store, bg))}{taken}.")
     return head + out
 
 

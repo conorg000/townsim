@@ -104,13 +104,14 @@ class _Seen:
                 self.summaries[self.requests[-1][0]] = line
         self.owed = [x for x in self.sections.get("YOU OWE", []) + self.sections.get("OWED TO YOU", [])
                      if not x.endswith(":")]
-        self.bills = []              # (reference, biller, cents, overdue, when, the business it is of or "")
+        self.bills = []              # (reference, biller, cents, overdue, when, the business it is of or "", late fee)
         under = ""
         for line in self.sections.get("YOU OWE", []):
             if line.endswith(":"):
                 under = "" if line == "Your household:" else line[:-1]
             elif m := _BILL.match(line):
-                self.bills.append((m.group(1), m.group(2), _cents(m.group(3)), m.group(4) != "due", m.group(5), under))
+                self.bills.append((m.group(1), m.group(2), _cents(m.group(3)), m.group(4) != "due", m.group(5), under,
+                                   "with a late fee" in line))
         business = self.sections.get("YOUR BUSINESS", [])
         self.business = business[0] if business else ""
         self.price = next((_cents(m.group(1)) for line in business if (m := _PRICE.match(line))), None)
@@ -229,9 +230,11 @@ def _bills(me: _Seen, day: int, num: int) -> list[dict]:
     is of, when the household's account holds it; one in five people leaves them until a reminder has come."""
     from townsim.town.clock import parse_near
     acts: list[dict] = []
-    for ref, biller, cents, overdue, when, business in me.bills:
+    for ref, biller, cents, overdue, when, business, fee in me.bills:
         due = None if overdue else parse_near(when, day)
-        if not overdue and (num % 5 == 3 or due is None or due - day > 6):
+        if num % 5 == 3 and not fee:                    # until the reminder has come with its fee
+            continue
+        if not overdue and (due is None or due - day > 6):
             continue
         if not business and cents > me.balance:
             continue
