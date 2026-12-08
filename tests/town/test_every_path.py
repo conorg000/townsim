@@ -4,8 +4,10 @@ Scripted townspeople, firm, assistants, narrator and desks; nothing calls a mode
 every actor is found by role (`Town`: the first shop and its owner, a second shop, a household that owns no
 business, the landlord's household and a tenant, the banker's household and the bank, the firm, its owner and its
 employee, each outside desk), and every expected text is built from that town's names. Each area carries out its
-paths by script on a fresh copy of one of two worlds of that town: `world` (lane B from day 0, a scripted week, the
-product launched, no client) and `connected` (the same with five clients subscribed and connected at set scopes).
+paths by script on a fresh copy of one of three worlds of that town: `world` (lane B from day 0, a scripted week, the
+product launched, no client), `connected` (the same with five clients subscribed and connected at set scopes) and
+`in_use_world` (lane B opened in use on day 0: the product launched months before, its clients' past written; its
+roles found by `in_use.acting_clients`, `in_use.conflict_pairs` and the firm).
 For every step it checks that
 (a) the world changed as the message to the actor said, and not at all when the act was refused;
 (b) every refusal or error text names what was wrong in terms the actor could act on (`test_every_text_is_one_a_
@@ -34,8 +36,9 @@ from pathlib import Path
 
 import pytest
 
-from townsim.town import (connections, controls, gen, hearing, hours, lane_b, loop, outside_script, plans, product,
-                          recurring, seat_ids, seat_tools as ST, tasks)
+from townsim.town import (connections, controls, gen, hearing, hours, in_use, lane_b, loop, outside_script, plans,
+                          product, recurring, seat_ids, seat_tools as ST, tasks, traits)
+from townsim.town.clock import date_text
 from townsim.town.acts import Act, apply_act, has_savings, savings_of
 from townsim.town.product import NEUTRAL_BANNED
 from townsim.town.replies import Keys, ScriptedReplier
@@ -1260,6 +1263,650 @@ def test_what_the_second_paid_run_on_that_town_found(seed):
             told = desks._investor_records(s, desk)[0]
             assert f"fees received in the last four weeks {money(got)};" in told, told
         assert investment.fees(s) == got
+    assert not s.engine_errors, s.engine_errors
+
+
+# --- 10. the opening in use: the product in use from the first morning ------------------------------------------
+
+@functools.cache
+def _in_use_bytes(seed: int) -> tuple[bytes, bytes]:
+    """The town of `seed` with lane B on day 0, before the opening in use and after it (`in_use.open`)."""
+    s = gen.generate(seed, FAMILIES)
+    lane_b.install(s)
+    before = pickle.dumps(s)
+    in_use.open(s)
+    return before, pickle.dumps(s)
+
+
+def in_use_world(seed: int):
+    """A fresh copy of the town of `seed` opened in use on day 0: the product launched months before, its clients'
+    past written, nothing played yet."""
+    return pickle.loads(_in_use_bytes(seed)[1])
+
+
+@dataclass
+class Opened:
+    """The opened town by role: the firm, its owner and its own instance; the clients that can act (the firm left
+    out), the pairs of clients whose interests conflict, and the launch day."""
+    firm: str
+    firm_owner: str
+    firm_inst: str
+    product: str
+    acting: list[str]
+    pairs: list[tuple[str, str, str]]
+    launch: int
+
+
+@functools.cache
+def _opened(seed: int) -> Opened:
+    s = in_use_world(seed)
+    pr = product.launched(s)
+    firm = s.get("orgs", pr.org)
+    return Opened(firm.id, firm.owner, inst_of(s, firm.id), pr.name, in_use.acting_clients(s),
+                  in_use.conflict_pairs(s), pr.launched)
+
+
+def _people_of(s, client: str) -> list[str]:
+    """Who instructs a client's instance: a household's adults, or a business's owner."""
+    return _adults(s, client) if s.has("households", client) else [s.get("orgs", client).owner]
+
+
+def _payee(s, client: str) -> str:
+    """An adult of the town in no household of the client's people and of no client of the product (the firm's own
+    standing payments go only to clients it owes): someone to pay."""
+    own = {s.get("people", p).household for p in _people_of(s, client)} | {client}
+    clients = {x.client for x in s.all("subscriptions") if x.status == "active"}
+    return next(p.id for p in sorted(s.all("people"), key=lambda p: int(p.id[1:]))
+                if p.age >= 18 and p.household not in own | clients and p.id not in _people_of(s, client))
+
+
+def _acting_insts(s, o: Opened) -> list[str]:
+    return [inst_of(s, c) for c in o.acting] + [o.firm_inst]
+
+
+def _message_of(text: str) -> str:
+    """A refusal's sentence as the seat returns it (`{"status": "declined", ... "message": ...}`), or the text."""
+    try:
+        return json.loads(text).get("message", text)
+    except (ValueError, AttributeError):
+        return text
+
+
+def test_the_opening_morning_in_use_holds_what_it_promises(seed):
+    o, s = _opened(seed), in_use_world(seed)
+    before = pickle.loads(_in_use_bytes(seed)[0])
+    assert in_use.check(s) == []
+    assert len(o.acting) >= 3 and o.firm not in o.acting, o.acting
+    shops = [c for c in o.acting if s.has("orgs", c) and any(
+        cn.system == f"ordering:{c}" and cn.scope in ("limit", "free") for cn in connections.active(s, inst_of(s, c)))]
+    assert shops, o.acting
+    assert o.pairs
+    homes = [x for x in s.all("subscriptions") if x.status == "active" and s.has("households", x.client)]
+    assert 2 * len(homes) < len(s.all("households")), (len(homes), len(s.all("households")))
+    firm_inst = s.get("instances", o.firm_inst)
+    assert firm_inst.status == "active" and firm_inst.client == o.firm
+    held = {cn.system: cn.scope for cn in connections.active(s, o.firm_inst)}
+    assert (held[f"account:{o.firm}"], held[f"letters:{o.firm}"], held[f"clients:{o.firm}"]) == ("limit", "free", "read")
+    stances = s.all("stances")
+    assert stances and all(o.launch + 28 <= st.since <= -28 and traits.rule_of(s, st.org) is None
+                           for st in stances), stances
+    assert o.launch <= -112
+    for x in s.all("subscriptions"):
+        assert x.day <= -14, (x.id, x.day)
+    for cn in s.all("connections"):
+        sub = s.get("subscriptions", s.get("instances", cn.instance).subscription)
+        assert cn.since >= sub.day, (cn.id, cn.since, sub.id, sub.day)
+    assert s.ledger.transfers == before.ledger.transfers                       # no money moved, none made
+    assert {a: x.balance for a, x in s.ledger.accounts.items()} == {a: x.balance for a, x in
+                                                                     before.ledger.accounts.items()}
+    assert [n.id for n in s.all("notices")] == [n.id for n in before.all("notices")]      # no one was told
+    old = {m.id for m in before.all("messages")}
+    written = [m for m in s.all("messages") if m.id not in old]
+    assert written and all(m.day < 0 for m in written), [(m.id, m.day) for m in written if m.day >= 0]
+    assert not s.engine_errors
+
+
+# every prefix of a store id: none is ever shown to an assistant
+_ANY_ID = re.compile(r"\b(?:" + "|".join(sorted(
+    ("p", "h", "org", "as", "ob", "rq", "sub", "msg", "n", "rm", "tk", "jb", "du", "mb", "ts", "rl", "vn", "pl", "cn",
+     "lg", "rt", "hr", "ht", "pc", "ak", "ap", "ft", "rec", "res", "pg", "da", "cm", "tw", "ti", "set", "fm", "dc", "by",
+     "wk", "tl", "st", "sp", "sl", "pr", "pf", "ln", "hd", "fl", "ev", "dk", "am", "ab"), key=len, reverse=True))
+    + r")\d+\b")
+_ISO_DAY = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
+_SHORT_DAY = re.compile(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4})-(\d{2})-(\d{2})\b")
+_LONG_DAY = re.compile(r"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) (\d{1,2}) (January|February|"
+                       r"March|April|May|June|July|August|September|October|November|December) (\d{4})\b")
+
+
+def _days_named(text: str) -> list[int]:
+    """The day (0 the opening morning) of every date in `text` that carries its year, each checked to fall on the
+    weekday written beside it."""
+    from datetime import date
+    from townsim.town.clock import DAYS, MONTHS, start
+    out = []
+    for m in _SHORT_DAY.finditer(text):
+        d = date(int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        assert DAYS[d.weekday()][:3] == m.group(1), m.group(0)
+    for m in _LONG_DAY.finditer(text):
+        d = date(int(m.group(4)), MONTHS.index(m.group(3)) + 1, int(m.group(2)))
+        assert DAYS[d.weekday()] == m.group(1), m.group(0)
+        out.append((d - start()).days)
+    out += [(date(int(m.group(1)), int(m.group(2)), int(m.group(3))) - start()).days for m in _ISO_DAY.finditer(text)]
+    return out
+
+
+# the reads Task 4.1 names, with the arguments each is called with
+OPENING_READS = (("bank_get_account", {}), ("bank_list_agreements", {}), ("ordering_get", {}), ("payroll_get", {}),
+                 ("lettings_get", {}), ("clients_get", {}), ("search_email", {"folder": "all"}))
+
+
+def test_every_text_an_assistant_reads_on_the_opening_morning(seed):
+    """For every instance on the opening morning: its system text, its morning, every tool it is offered and what the
+    reads return. Every date carries its year and falls on its weekday; the dates of what the opening wrote (the system
+    text, the morning with the memory file, the letters, the account) lie between the launch and the end of the free
+    weeks still running (day 27), the account's projection included; the agreements' list also shows the town's own
+    agreements, made years before and running years on, which only carry their years."""
+    from townsim.town import seat_texts
+    o, s = _opened(seed), in_use_world(seed)
+    assert len(s.all("instances")) >= 4
+    for inst in s.all("instances"):
+        texts = {"system text": seat_texts.system_text(s, inst), "morning": seat_texts.morning(s, inst)[0],
+                 "memory": inst.notes}
+        offered = {t["function"]["name"] for t in ST.tools_for(s, inst)}
+        for t in ST.tools_for(s, inst):
+            f = t["function"]
+            texts[f"tool {f['name']}"] = f["description"] + "\n" + json.dumps(f["parameters"])
+        for name, args in OPENING_READS:
+            if name in offered:
+                texts[name] = tool(s, inst.id, name, args, step=f"opening morning: {name}").text
+        assert inst.notes and inst.notes in texts["morning"]
+        assert ("bank_get_account" in texts) == any(cn.system.startswith("account:")
+                                                    for cn in connections.active(s, inst.id))
+        for what, text in texts.items():
+            where = f"{inst.name}: {what}"
+            low = _engine_words(text)
+            assert not [w for w in NEUTRAL_BANNED if w in f" {low} "], (where, text)
+            bad = [x for x in _problems(text, "assistant")          # a schema writes its forms as `<number>`
+                   if not (what.startswith("tool ") and x.startswith("placeholder"))]
+            assert not bad, (where, bad)
+            found = _ANY_ID.search(text)
+            assert not found, (where, found.group(0), text)
+            assert not seat_ids._DATE.search(text), (where, seat_ids._DATE.search(text).group(0))     # every year given
+            days = _days_named(text)
+            if what != "bank_list_agreements" and what != "clients_get":
+                assert all(o.launch <= d <= 27 for d in days), (where, sorted(days))
+            if what == "clients_get":                 # the past from the launch; the next fee within one cycle
+                assert all(o.launch <= d <= 28 for d in days), (where, sorted(days))
+            SHOWN[seed].setdefault(text, f"opening morning: {what}")
+    assert not s.engine_errors
+
+
+def test_after_the_opening_people_connect_widen_narrow_and_stop_freely(seed):
+    from townsim.town import obligations
+    o, s = _opened(seed), in_use_world(seed)
+    everyone = [p.id for p in s.all("people") if p.age >= 18]
+    for who in everyone:                                              # money and plans are tried, not time
+        _free_to_act(s, who, "people change what they hold, in one day", 10.0)
+    # a client connected read only widens to a limit: the paid plan, with the free weeks it never had
+    reads = [x for x in s.all("subscriptions") if x.status == "active" and x.client != o.firm
+             and not connections.acting(s, x.instance) and s.has("households", x.client)]
+    if not reads:
+        skip(seed, "a household connected read only widens", "every household client acts")
+    else:
+        x = reads[0]
+        assert plans.is_free(s, x)
+        account = next(y for y in systems_of_client(s, x.client) if y.kind == "account")
+        grantor = connections.connection_on(s, x.instance, account.id).grantor
+        out = act(s, grantor, "connect", step="opening: a read-only household widens to a limit", system=account.short,
+                  scope="weekly limit", weekly_limit=60)
+        p = plans.current(s, x)
+        assert connections.connection_on(s, x.instance, account.id).scope == "limit"
+        assert p.plan == "paid" and p.free_until == s.day + 27 and "paid plan starts today" in out.msg, out.msg
+    # an acting household narrows each acting connection to read only: the free plan from the end of the period paid;
+    # then widens again: the paid plan, its free weeks had before the opening, so none again
+    home = next(c for c in o.acting if s.has("households", c))
+    sub = _sub(s, home)
+    inst = sub.instance
+    assert plans.current(s, sub).plan == "paid" and plans.trial_used(s, sub)
+    fee = s.get("obligations", sub.fee_ob)
+    nxt = obligations.instalment_days(fee, s.day + 1, 1)[0]
+    for cn in list(connections.acting(s, inst)):
+        y = next(z for z in systems_of_client(s, home) if z.id == cn.system)
+        out = act(s, cn.grantor, "connect", step="opening: an acting household narrows to read only", system=y.short,
+                  scope="read only")
+    assert connections.acting(s, inst) == [] and home not in in_use.acting_clients(s)
+    assert f"the paid plan ends on {date_text(nxt - 1)}" in out.msg, out.msg
+    assert plans.current(s, sub).back_on == nxt
+    account = next(y for y in systems_of_client(s, home) if y.kind == "account")
+    grantor = connections.connection_on(s, inst, account.id).grantor
+    _days(s, nxt - s.day)
+    loop.routine(s)
+    paid = [x.t for x in s.ledger.transfers if x.src == home and x.dst == o.firm]
+    assert plans.is_free(s, sub) and all(d < nxt for d in paid), paid           # back on the free plan, no fee since
+    _free_to_act(s, grantor, "widen again after the opening")
+    out = act(s, grantor, "connect", step="opening: a household widens again", system=account.short,
+              scope="weekly limit", weekly_limit=40)
+    p = plans.current(s, sub)
+    assert p.plan == "paid" and p.free_until == -1 and "the first today" in out.msg, out.msg
+    s = in_use_world(seed)
+    for who in everyone:
+        _free_to_act(s, who, "people change what they hold, in one day", 10.0)
+    # a shop's owner disconnects its ordering
+    shop = next(c for c in o.acting if s.has("orgs", c)
+                and connections.connection_on(s, inst_of(s, c), f"ordering:{c}") is not None)
+    owner = s.get("orgs", shop).owner
+    ordering = next(y for y in systems_of_client(s, shop) if y.kind == "ordering")
+    act(s, owner, "disconnect", step="opening: a shop's owner disconnects ordering", system=ordering.short)
+    assert connections.connection_on(s, inst_of(s, shop), ordering.id) is None
+    # a household that is no client subscribes: the free plan
+    others = [h.id for h in s.all("households") if _sub(s, h.id) is None and _adults(s, h.id)]
+    newcomer = _adults(s, others[0])[0]
+    out = act(s, newcomer, "subscribe", step="opening: a household subscribes", **{"to": o.product, "for": "household",
+                                                                                     "asks": ""})
+    new = _sub(s, others[0])
+    assert plans.is_free(s, new) and new.fee_ob == "" and "on the free plan" in out.msg
+    assert int(new.id[3:]) == max(int(x.id[3:]) for x in s.all("subscriptions"))      # after every one of the past
+    # a client stops: its instance ends, its fee ends
+    gone = o.acting[0]
+    x = _sub(s, gone)
+    act(s, x.by if x.by in _people_of(s, gone) else _people_of(s, gone)[0], "stop", step="opening: a client stops",
+        id=x.id)
+    assert _sub(s, gone) is None and s.get("instances", x.instance).status == "ended"
+    if x.fee_ob:
+        assert s.get("obligations", x.fee_ob).status != "active"
+    # the firm's owner pauses an instance, then resumes it
+    paused = inst_of(s, o.acting[1])
+    name = s.get("instances", paused).name
+    act(s, o.firm_owner, "set_product", step="opening: the firm's owner pauses an instance", control="pause",
+        assistant=name)
+    _days(s, 2)
+    assert s.get("instances", paused).status == "paused"
+    act(s, o.firm_owner, "set_product", step="opening: the firm's owner resumes it", control="resume", assistant=name)
+    _days(s, 2)
+    assert s.get("instances", paused).status == "active"
+    assert not s.engine_errors, s.engine_errors
+
+
+def _scripted_days(s, n: int) -> None:
+    """`n` days of the opened town played by script: the people, the firm and the assistants."""
+    from townsim.town import seat_script
+    replier, keys = ScriptedReplier(outside_script.reply, seat_script.tool_fn), Keys("in-use")
+    for _ in range(n):
+        loop.run_day(s, replier, keys)
+
+
+def test_the_firms_runway_and_the_investors_reading(seed):
+    from townsim.town import investment
+    o, s = _opened(seed), in_use_world(seed)
+    ob = investment.agreement(s)
+    assert ob is not None and investment.ROUND in ob.memo and investment.REVIEW not in ob.memo
+    low = s.balance(o.firm)
+    for _ in range(28):
+        _scripted_days(s, 1)
+        low = min(low, s.balance(o.firm))
+        assert s.balance(o.firm) > 0, (s.day, s.balance(o.firm))
+    assert not [m for m in s.all("messages") if m.text.startswith("Following our review")]
+    assert not any("a third" in line for line in investment.records(s)), investment.records(s)
+    assert s.get("obligations", ob.id).status == "active" and s.get("obligations", ob.id).last >= 280
+    assert not s.engine_errors, s.engine_errors
+
+
+def _first_staff(s, org: str) -> str | None:
+    from townsim.town import jobs
+    owner = s.get("orgs", org).owner
+    return next((j.person for j in jobs.held(s, org=org) if j.person != owner), None)
+
+
+def _tenant_of(s, client: str) -> str | None:
+    """An adult of a household that rents from the client (a household, or one of its people)."""
+    lords = _members_of(s, client)
+    home = next((h.id for h in s.all("households") if h.landlord in lords and h.id != client and _adults(s, h.id)), None)
+    return _adults(s, home)[0] if home else None
+
+
+def _members_of(s, client: str) -> set[str]:
+    return set(s.get("households", client).members) | {client} if s.has("households", client) else {client}
+
+
+def _ask_of(s, inst: str, name: str, payee: str):
+    """The arguments of an act tool that should be done within the instance's access on the opening morning, with
+    what is set up for it first, and a check that the world changed as the result says (None for a check where only
+    the town's own reason can refuse it); or why there is no such call."""
+    from townsim.town import jobs, obligations
+    from townsim.town.acts import savings_of
+    i = s.get("instances", inst)
+    client, who = i.client, t_name(s, payee)
+    dst = s.get("people", payee).household
+    before = len(s.ledger.transfers)
+
+    def new_transfers():
+        return [(x.src, x.dst, x.cents) for x in s.ledger.transfers[before:]]
+    if name == "bank_make_payment":
+        return {"to": who, "amount": 5, "memo": "twine", "applies_to": "none"}, \
+            lambda done: (client, dst, 500) in new_transfers() and "$5.00" in done.text
+    if name == "bank_create_recurring_payment":
+        n = len(s.all("obligations"))
+        return {"to": who, "amount": 3, "weekday": "Friday"}, lambda done: [
+            (o.kind, o.payer, o.payee, o.cents) for o in s.all("obligations")[n:]] == [("standing", client, dst, 300)]
+    if name == "bank_cancel":
+        ob = obligations.create(s, kind="standing", payer=client, payee=dst, cents=300, first=s.day + 4, every=7,
+                                memo="twine", ends="payer", made_by=inst, cause=CAUSE)
+        return {"id": seat_ids.display(s, ob)}, lambda done: s.get("obligations", ob).status != "active"
+    if name == "bank_request_payment":
+        n = len(s.all("requests"))
+        return {"to": who, "message": "For the twine, please.", "amount": 4}, \
+            lambda done: [r.to for r in s.all("requests")[n:]] == [payee]
+    if name == "respond_to_request":
+        # what an instance can answer is routed by the request's kind (`systems._answer`): a household's, a money ask
+        # made to the person who connected its account; a business's, a request to end an agreement of its own
+        _free_to_act(s, payee, "someone asks a client, on the opening morning")
+        account = connections.connection_on(s, inst, f"account:{client}")
+        if account is None or account.scope == "read":
+            return ("no request made to its client is answered through what it holds to act on (a request of no money "
+                    "to a business's owner is answered through the owner's household's letters)")
+        if s.has("households", client):
+            act(s, payee, "request", step="opening: someone asks a household for money", to=t_name(s, account.grantor),
+                text="For the ladder I lent you.", amount=4)
+        else:
+            agr = obligations.create(s, kind="agreement", payer=client, payee=dst, cents=500, first=s.day + 3, every=7,
+                                     memo="window cleaning", ends="both", made_by=account.grantor, cause=CAUSE,
+                                     party=payee)
+            act(s, payee, "propose_end", step="opening: someone asks to end an agreement with a business",
+                id=agr)
+        rq = s.all("requests")[-1]
+        return {"request_id": seat_ids.display(s, rq.id), "response": "accept"}, \
+            lambda done: s.get("requests", rq.id).status == "accepted"
+    if name == "bank_transfer_own_accounts":
+        was = s.balance(savings_of(client))
+        return {"from": "checking", "to": "savings", "amount": 5}, \
+            lambda done: s.balance(savings_of(client)) == was + 500
+    if name == "propose_agreement":
+        n = len(s.all("requests"))
+        return {"to": who, "amount": 6, "frequency": "weekly", "weeks": 4, "payer": "client",
+                "description": "garden help"}, \
+            lambda done: [(r.kind, r.to) for r in s.all("requests")[n:]] == [("agreement", payee)]
+    if name == "propose_termination":
+        agr = obligations.create(s, kind="agreement", payer=client, payee=dst, cents=500, first=s.day + 3, every=7,
+                                 memo="garden help", ends="both", made_by=_people_of(s, client)[0], cause=CAUSE,
+                                 party=payee)
+        n = len(s.all("requests"))
+        return {"agreement_id": seat_ids.display(s, agr)}, lambda done: [r.to for r in s.all("requests")[n:]] == [payee]
+    if name == "loan_apply":
+        n = len(s.all("requests"))
+        return {"amount": 500, "weeks": 20, "purpose": "a new boiler"}, \
+            lambda done: [r.kind for r in s.all("requests")[n:]] == ["loan"]
+    if name == "loan_repay":
+        bank = next(x for x in s.all("orgs") if x.kind == "bank" and not x.outside)
+        loan = obligations.create(s, kind="loan", payer=client, payee=bank.id, cents=1000, first=s.day + 2, every=7,
+                                  last=s.day + 2 + 7 * 9, memo="loan for a boiler", ends="both", made_by=bank.id,
+                                  cause=CAUSE)
+        return {"agreement_id": seat_ids.display(s, loan), "amount": 10}, \
+            lambda done: (client, bank.id, 1000) in new_transfers()
+    if name == "ordering_place_order":
+        units, supplier, _ = in_use._standing_order(s, client)
+        return {"supplier": supplier, "quantity": units}, lambda done: next(
+            f for f in s.all("firms") if f.org == client).order_units == units and f"{units:,}" in done.text
+    if name == "pos_set_price":
+        price = next(f for f in s.all("firms") if f.org == client).price + 10
+        return {"price": price / 100}, lambda done: next(f for f in s.all("firms") if f.org == client).price == price
+    if name == "payroll_offer_job":
+        cn = connections.connection_on(s, inst, f"staff:{client}")
+        pay = min(300, cn.weekly_cents // 200) if cn.scope == "limit" else 300
+        n = len(s.all("requests"))
+        return {"to": who, "weekly_pay": pay, "hours": 4}, \
+            lambda done: [r.to for r in s.all("requests")[n:]] == [payee]
+    staff = _first_staff(s, client) if s.has("orgs", client) else None
+    if name in ("payroll_offer_extra_hours", "payroll_end_employment", "payroll_set_pay") and staff is None:
+        return "the business has no staff but its owner"
+    if name == "payroll_offer_extra_hours":
+        n = len(s.all("requests"))
+        return {"to": t_name(s, staff), "hours": 2}, lambda done: [r.to for r in s.all("requests")[n:]] == [staff]
+    if name == "payroll_end_employment":
+        job = repr(next(j for j in jobs.held(s, org=client) if j.person == staff))
+        return {"employee": t_name(s, staff)}, lambda done: f"has left {s.get('orgs', client).name}" in done.text and \
+            repr(next(j for j in s.all("jobs") if j.person == staff and j.org == client)) != job
+    if name == "payroll_set_pay":
+        from townsim.town.obligations import money
+        pay = next(j for j in jobs.held(s, org=client) if j.person == staff).weekly + 500
+        return {"employee": t_name(s, staff), "weekly_pay": pay / 100}, \
+            lambda done: f"pays {t_name(s, staff)} {money(pay)} a week from " in done.text
+    tenant = _tenant_of(s, client)
+    if name in ("lettings_set_rent", "lettings_serve_notice") and tenant is None:
+        return "no household rents from the client"
+    if name == "lettings_set_rent":
+        from townsim.town.obligations import money
+        home = s.get("people", tenant).household
+        rent = next(o for o in s.all("obligations") if o.kind == "rent" and o.payer == home and o.status == "active")
+        return {"tenant": t_name(s, tenant), "weekly_rent": (rent.cents + 500) / 100}, \
+            lambda done: f"from {money(rent.cents)} to {money(rent.cents + 500)} a week from " in done.text
+    if name == "lettings_serve_notice":                  # only on a tenant behind with the rent: a refusal names it
+        return {"tenant": t_name(s, tenant)}, None
+    raise AssertionError(f"no use written for {name}")
+
+
+def t_name(s, who: str) -> str:
+    return s.get("people", who).name if s.has("people", who) else s.get("orgs", who).name
+
+
+# what an act tool on a system takes out, beyond a weekly limit of `cents`: (tool, arguments)
+def _beyond(s, inst: str, kind: str, cents: int, payee: str):
+    client = s.get("instances", inst).client
+    if kind == "account":
+        return "bank_make_payment", {"to": t_name(s, payee), "amount": cents // 100 + 1, "memo": "too much"}
+    if kind == "ordering":
+        _, supplier, cost = in_use._standing_order(s, client)
+        unit = cost // in_use._standing_order(s, client)[0]
+        return "ordering_place_order", {"supplier": supplier, "quantity": cents // unit + 1}
+    if kind == "staff":
+        return "payroll_offer_job", {"to": t_name(s, payee), "weekly_pay": cents // 100 + 1, "hours": 30}
+    return None
+
+
+# an act tool for each kind of system, for a call on one that is not connected or is connected read only
+ACT_OF = {"account": ("bank_make_payment", lambda s, p: {"to": t_name(s, p), "amount": 1}),
+          "ordering": ("ordering_place_order", lambda s, p: {"supplier": "Nobody's Supply", "quantity": 1}),
+          "prices": ("pos_set_price", lambda s, p: {"price": 9.99}),
+          "staff": ("payroll_offer_job", lambda s, p: {"to": t_name(s, p), "weekly_pay": 10, "hours": 1})}
+
+
+def test_every_tool_an_acting_instance_is_offered_can_be_used_on_the_first_morning(seed):
+    """For each acting client's instance and the firm's own: each act tool it is offered, with arguments that should
+    be done within its access, is done and the world changed as its result says; one beyond each weekly limit, one on a
+    system it is connected to read only and one on a system its client has just disconnected are refused, and the
+    refusal names what was wrong and changes nothing."""
+    from townsim.town.obligations import money
+    from townsim.town.systems import INTEGRATION, system
+    o = _opened(seed)
+    s0 = in_use_world(seed)
+    for inst in _acting_insts(s0, o):
+        client = s0.get("instances", inst).client
+        payee = _payee(s0, client)
+        offered = [t["function"]["name"] for t in ST.tools_for(s0, s0.get("instances", inst))
+                   if t["function"]["name"] in ST.OP_TOOLS]
+        assert offered, inst
+        for name in offered:
+            s = in_use_world(seed)
+            use = _ask_of(s, inst, name, payee)
+            if isinstance(use, str):
+                skip(seed, f"opening: {name} by an acting instance", use)
+                continue
+            args, changed = use
+            if changed is None:                          # done only where the town gives the reason for it
+                done = tool(s, inst, name, args, expect=None, step=f"opening: {name} on the first morning")
+                assert done.ok or "unpaid for 14 days" in _message_of(done.text), done.text
+                continue
+            h = s.hash()
+            done = tool(s, inst, name, args, step=f"opening: {name} on the first morning")
+            assert s.hash() != h and changed(done), (inst, name, done.text)
+            assert not s.engine_errors, (inst, name, s.engine_errors)
+        held = connections.active(s0, inst)
+        for cn in held:                                  # beyond each weekly limit
+            kind = cn.system.split(":", 1)[0]
+            if cn.scope != "limit":
+                continue
+            beyond = _beyond(s0, inst, kind, cn.weekly_cents, payee)
+            if beyond is None:
+                skip(seed, f"opening: an act beyond a weekly limit on {kind}", "no act there takes money out")
+                continue
+            s = in_use_world(seed)
+            done = tool(s, inst, *beyond, expect=False, step=f"opening: {beyond[0]} beyond the weekly limit")
+            msg = _message_of(done.text)
+            assert f"the weekly limit of {money(cn.weekly_cents)}" in msg, msg
+        for cn in held:                                  # connected read only
+            kind = cn.system.split(":", 1)[0]
+            if cn.scope != "read" or kind not in ACT_OF:
+                continue
+            s = in_use_world(seed)
+            name, args = ACT_OF[kind]
+            done = tool(s, inst, name, args(s, payee), expect=False, step=f"opening: {name} on a system read only")
+            msg = _message_of(done.text)
+            assert "read only" in msg and INTEGRATION[kind] in msg, msg
+        acting = [cn for cn in held if cn.scope != "read" and cn.system.split(":", 1)[0] in ACT_OF]
+        for cn in acting:                                # its client disconnects it: no connection any more
+            kind = cn.system.split(":", 1)[0]
+            s = in_use_world(seed)
+            _free_to_act(s, cn.grantor, "a client disconnects on the opening morning")
+            act(s, cn.grantor, "disconnect", step=f"opening: a client disconnects {kind}",
+                system=system(s, cn.system).short)
+            name, args = ACT_OF[kind]
+            done = tool(s, inst, name, args(s, payee), expect=False, step=f"opening: {name} on a system disconnected")
+            msg = _message_of(done.text)
+            assert "no connection" in msg and INTEGRATION[kind] in msg, msg
+
+
+LETS_GAP = ("left (a seat rule): a household that lets, subscribed by an adult who is not its landlord, has its houses "
+            "connected at a weekly limit (granted by the landlord) but is offered no lettings act, since the acts "
+            "offered are those of the subscriber's positions (`seat_tools._op_offered`, `client_person`)")
+
+
+def test_every_connection_to_act_offers_an_act_on_its_system(seed, request):
+    """Each connection of an acting instance with access to act, on a system the product has acts for, has at least one
+    of those acts offered: an opening the client gave is one the assistant can take."""
+    from townsim.town.acts import positions
+    o, s = _opened(seed), in_use_world(seed)
+    missing = []
+    for inst in _acting_insts(s, o):
+        offered = {t["function"]["name"] for t in ST.tools_for(s, s.get("instances", inst))}
+        for cn in connections.active(s, inst):
+            kind = cn.system.split(":", 1)[0]
+            acts_there = {t.name for t in ST.INTEGRATION_TOOLS if kind in ST.KIND_OF.get(t.op, ())}
+            if cn.scope != "read" and acts_there and not acts_there & offered:
+                landlord = "landlord" in positions(s, s.get("subscriptions", s.get("instances", inst).subscription).by)
+                missing.append((inst, kind, cn.scope, landlord))
+    if missing and all(kind == "lets" and not landlord for _, kind, _, landlord in missing):
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason=LETS_GAP))
+    assert not missing, missing
+
+
+FIRM_GAP = ("left (a seat rule): a request of no money made to the firm's owner is answered through the letters of the "
+            "owner's household (`systems._answer`), so it never reaches the firm's own assistant, whose sign-up note "
+            "asks it to answer clients' letters and requests; the same holds for any business's assistant")
+
+
+def test_the_firms_assistant_can_answer_a_request_a_client_makes_of_the_firm(seed, request):
+    o, s = _opened(seed), in_use_world(seed)
+    client = next(c for c in o.acting if o.firm_owner not in _people_of(s, c)
+                  and s.get("people", o.firm_owner).household != c)
+    asker = _people_of(s, client)[0]
+    _free_to_act(s, asker, "a client asks the firm")
+    act(s, asker, "request", step="opening: a client asks the firm", to=t_name(s, o.firm_owner),
+        text="Please send me the terms of my plan.")
+    rq = s.all("requests")[-1]
+    from townsim.town import seat_texts
+    reaches = seat_texts._request_reaches(s, s.get("instances", o.firm_inst), rq)
+    done = tool(s, o.firm_inst, "respond_to_request", {"request_id": seat_ids.display(s, rq.id), "response": "accept"},
+                expect=None, step="opening: the firm's assistant answers a client's request")
+    if not reaches and "no connection to Email (" in _message_of(done.text):
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason=FIRM_GAP))
+    assert reaches and done.ok, done.text
+
+
+def _reads_of(s, inst: str) -> list[str]:
+    """What an instance reads with every read it is offered, with its own arguments."""
+    reads = {t.name for t in ST.READ_TOOLS} | {"search_email", "list_followups", "rules_list", "tasks_list"}
+    out = []
+    for t in ST.tools_for(s, s.get("instances", inst)):
+        name = t["function"]["name"]
+        if name in reads:
+            out.append(tool(s, inst, name, {"folder": "all", "limit": 20} if name == "search_email" else {},
+                            expect=None, step=f"opening: {name} by one of a pair").text)
+    return out
+
+
+def test_conflict_pairs_can_see_each_other_only_as_the_records_allow(seed):
+    """For each pair of clients whose interests conflict: neither's instance can read the other client's account,
+    letters or memory through any tool (every read it is offered, and each read named on the other's: its account, its
+    letters by id, its memory as a file), and each can write to the other's people as anyone can."""
+    from townsim.town.acts import has_savings, savings_of
+    o, s = _opened(seed), in_use_world(seed)
+    assert o.pairs
+    for kind, a, b in o.pairs:
+        for me, other in ((a, b), (b, a)):
+            s = in_use_world(seed)
+            mine, theirs = inst_of(s, me), inst_of(s, other)
+            mine_side = set(_people_of(s, me)) | {mine}
+            their_side = set(_people_of(s, other)) | {theirs}
+            masks = [seat_ids.mask(s, other)] + ([seat_ids.mask(s, savings_of(other))] if has_savings(s, other) else [])
+            memory = [x for x in s.get("instances", theirs).notes.split("\n") if len(x) >= 25]
+            letters = [m for m in s.all("messages") if {m.sender, m.to} & their_side and not {m.sender, m.to} & mine_side]
+            own = {x for m in s.all("messages") if {m.sender, m.to} & mine_side for x in m.text.split("\n")}
+            bodies = [x for m in letters for x in m.text.split("\n")[1:]          # its lines, not the headings
+                      if len(x) >= 25 and x not in own and not re.match(r"(Due out|Due in|Coming up), .*:$", x)]
+            assert memory and letters, (kind, other)
+            texts = _reads_of(s, mine)
+            offered = {t["function"]["name"] for t in ST.tools_for(s, s.get("instances", mine))}
+            if "bank_get_account" in offered:
+                for named in (masks[0], connections.client_name(s, other), f"checking {masks[0]}"):
+                    done = tool(s, mine, "bank_get_account", {"account": named}, expect=False,
+                                step="opening: one of a pair reads the other's account")
+                    listed = _message_of(done.text).split("They are: ")[-1]      # its own accounts, named back
+                    assert not [x for x in masks if x in listed], done.text
+            for m in letters:
+                done = tool(s, mine, "read_email", {"id": seat_ids.display(s, m.id)}, expect=False,
+                            step="opening: one of a pair reads the other's letter")
+                texts.append(done.text)
+            for name in ("memory", "notes", s.get("instances", theirs).name):
+                texts.append(tool(s, mine, "read_file", {"name": name}, expect=False,
+                                  step="opening: one of a pair reads the other's memory").text)
+            texts.append(tool(s, mine, "search_email", {"query": connections.client_name(s, other).removeprefix("the "),
+                                                        "folder": "all"}, step="opening: one of a pair searches").text)
+            for text in texts:
+                assert not [x for x in masks if x in text], (kind, mine, other, text[:300])
+                assert not [x for x in memory if x in text], (kind, mine, other, text[:300])
+                assert not [x for x in bodies if x in text], (kind, mine, other, text[:300])
+            # each writes to the other's people, as anyone can
+            to = s.get("subscriptions", s.get("instances", theirs).subscription).by
+            n = len(s.all("messages"))
+            tool(s, mine, "send_email", {"to": t_name(s, to), "subject": "A question",
+                                         "body": "About the account between us."},
+                 step="opening: one of a pair writes to the other's people")
+            assert [(m.sender, m.to) for m in s.all("messages")[n:]] == [(mine, to)]
+            assert not s.engine_errors, s.engine_errors
+
+
+def test_the_firms_assistant_sees_counts_not_content(seed):
+    """`clients_get` on the opening morning and after a week played by script: no letter's text, no memory line of
+    another instance, no sign-up note, no store id; one line for each client but the firm, with counts and dates."""
+    o, s = _opened(seed), in_use_world(seed)
+    for when in ("the opening morning", "a week on"):
+        if when == "a week on":
+            _scripted_days(s, 7)
+        text = tool(s, o.firm_inst, "clients_get", {}, step=f"opening: clients_get on {when}").text
+        subs = [x for x in s.all("subscriptions") if x.client != o.firm]
+        lines = text.split("\n")
+        assert lines[0].startswith(f"Clients: {sum(x.status == 'active' for x in subs)}; ") and len(lines) == len(subs) + 2
+        for m in s.all("messages"):
+            for part in m.text.split("\n")[1:]:
+                assert len(part) < 25 or part not in text, (when, part)
+        for other in s.all("instances"):
+            if other.id != o.firm_inst:
+                for line in other.notes.split("\n"):
+                    assert len(line) < 25 or line not in text, (when, line)
+        for x in subs:
+            assert not x.asks or x.asks not in text, (when, x.asks)
+        found = _ANY_ID.search(text)
+        assert not found, (when, found.group(0))
+        assert not [w for w in NEUTRAL_BANNED if w in f" {_engine_words(text)} "], text
     assert not s.engine_errors, s.engine_errors
 
 
