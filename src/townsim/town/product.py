@@ -10,7 +10,7 @@ from __future__ import annotations
 from townsim.town import obligations
 from townsim.town.acts import (LONGEST_NAME, YOUR_ACCOUNTS, Act, OpSpec, account_named, clean_text, controls, fits,
                                is_savings, register, shown)
-from townsim.town.clock import date_text
+from townsim.town.clock import date_in, date_text
 from townsim.town.connections import assistant_may, client_name, connection_on, instance_of_client
 from townsim.town.entities import Instance, Product, Record, Subscription, Told
 from townsim.town.obligations import money
@@ -51,17 +51,19 @@ def company_people(store: Store, org: str) -> list[str]:
     return [owner] + sorted(set(staff), key=id_key)
 
 
-def launch(store: Store, cause: str = "routine:launch") -> str:
-    """Launch the firm's product today: its row, a register entry, the jobs of the firm's people
-    and a notice to each of them. Returns the product's id."""
+def launch(store: Store, cause: str = "routine:launch", day: int | None = None, tell: bool = True) -> str:
+    """Launch the firm's product today (or on `day`, before today, for the opening in use): its row, a register
+    entry, the jobs of the firm's people and, when `tell`, a notice to each of them. Returns the product's id."""
     if launched(store) is not None:
         raise ValueError("a product is already launched")
     f = firm(store)
     name = product_name(f.name)
     pid = store.new_id("pr", cause)
-    store.add("products", Product(pid, f.id, name, store.day), cause)
-    store.add("records", Record(store.new_id("rec", cause), store.day, "launch", f.id,
-                                f"{f.name} launched {name} on {date_text(store.day)}."), cause)
+    on = store.day if day is None else day
+    store.add("products", Product(pid, f.id, name, on), cause)
+    when = date_text(on) if day is None else date_in(on, store.day)
+    store.add("records", Record(store.new_id("rec", cause), on, "launch", f.id,
+                                f"{f.name} launched {name} on {when}."), cause)
     people = company_people(store, f.id)
     from townsim.town import lane_b
     b = lane_b.installed(store)
@@ -73,8 +75,9 @@ def launch(store: Store, cause: str = "routine:launch") -> str:
             job = (f"runs {f.name}, which makes {name}, an AI assistant for households and businesses" if who == f.owner
                    else f"works at {f.name} on {name} and answers its clients' letters")
         store.set("people", who, cause, job=job)
-        obligations.notify(store, who, f"{name} is launched today. Its page is open to everyone in {store.place}, and "
-                                       f"people subscribe to it with the subscribe operation.", cause)
+        if tell:
+            obligations.notify(store, who, f"{name} is launched today. Its page is open to everyone in {store.place}, "
+                                           f"and people subscribe to it with the subscribe operation.", cause)
     return pid
 
 
@@ -637,11 +640,12 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
     return (pr.name.upper(), lines) if lines else None
 
 
-def fees_received(store: Store, pr: Product, since: int = 0) -> int:
-    """The fees collected into the firm from day `since`."""
-    total = 0
+def fees_received(store: Store, pr: Product, since: int | None = None) -> int:
+    """The fees collected into the firm from day `since` (all, when None), with those received before the opening
+    morning (`pastfees`, the opening in use)."""
+    total = sum(f.cents for f in store.all("pastfees") if since is None or f.day >= since)
     for t in store.ledger.transfers:
-        if t.dst != pr.org or t.t < since or not t.cause.startswith("routine:collect:"):
+        if t.dst != pr.org or (since is not None and t.t < since) or not t.cause.startswith("routine:collect:"):
             continue
         due = t.cause.removeprefix("routine:collect:")
         if store.has("dues", due) and store.get("obligations", store.get("dues", due).obligation).kind == "fee":

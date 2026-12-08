@@ -41,12 +41,13 @@ def firm_of(store: Store, account: str) -> bool:
 
 
 def fees_from(store: Store, sub) -> int:
-    """What the firm received in fees on a subscription."""
+    """What the firm received in fees on a subscription: before the opening morning (`pastfees`, the opening in
+    use), then collected."""
     from townsim.town import plans
     obs = set(plans.fee_obligations(store, sub))
     if not obs:
         return 0
-    total = 0
+    total = sum(f.cents for f in store.all("pastfees") if f.subscription == sub.id)
     for t in store.ledger.transfers:
         if t.cause.startswith("routine:collect:"):
             due = t.cause.removeprefix("routine:collect:")

@@ -11,7 +11,9 @@ Every rate is the plan's (docs/superpowers/plans/2026-12-08-in-use.md, Task 1.2)
 `why-people-adopt.md` §1.1-1.4; none is tuned to make a guarantee hold.
 
 `open` writes what was drawn on day 0 of a new lane-B run, before anything is played: the employers' stances
-here (Task 1.1); the past itself (launch, subscriptions, plans, connections, letters) is Group 2's.
+(Task 1.1), then the past as ordinary rows dated before day 0 (Tasks 2.1, 2.2): the launch, the firm's own
+subscription, each client's subscription, plans, connections, fees received (`pastfees`), letters, run log and
+memory file. It moves no money and writes no notice: the books begin on the opening morning.
 """
 
 from __future__ import annotations
@@ -96,6 +98,8 @@ class Drawn:
     base: list[Pick]
     picks: list[Pick]
     steps: list[str]
+    # the stream, where the draw left it: what `open` draws next (the sign-up notes) is drawn on from here
+    rng: random.Random | None = field(default=None, compare=False, repr=False)
 
 
 # --- who is who --------------------------------------------------------------------------------------------------
@@ -433,7 +437,7 @@ def drawn(store: Store, strict: bool = True) -> Drawn:
     bad = check_picks(store, picks, stances)
     if bad and strict:
         raise ValueError(f"seed {store.seed}: the opening's guarantees are not met: {'; '.join(bad)}")
-    return Drawn(launch, round_weeks, stances, chances, yes, base, picks, steps)
+    return Drawn(launch, round_weeks, stances, chances, yes, base, picks, steps, rng)
 
 
 def draw(store: Store) -> tuple[list[Pick], list[str]]:
@@ -473,7 +477,9 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
             picks.append(_pick(store, rng, h, _subscriber(store, h, chances), "limit", launch, stances))
         steps.append("G2")
     # G3 interests that conflict: add read only the most disposed household or shop that completes a pair
-    if not _pairs_of(store, _held(picks)):
+    def g3() -> None:
+        if _pairs_of(store, _held(picks)):
+            return
         cands = []
         room = 2 * (_households_in(store, clients()) + 1) < total
         for h in homes:
@@ -493,21 +499,30 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
             by = _subscriber(store, c, chances) if _is_household(store, c) else store.get("orgs", c).owner
             picks.append(_pick(store, rng, c, by, "read", launch, stances))
             steps.append("G3")
-    # G4 most households not using it: drop the least disposed read-only household no pair or G2 needs
+    g3()
+    # G4 most households not using it: drop the least disposed read-only household that no pair and G2 need; when
+    # none is left to drop, the least disposed household that acts and that G1, G2 and G3 do not need; when none of
+    # those either, the least disposed read-only household G2 does not need, a pair then made again by G3 (a shop,
+    # since no household can be added)
     while 2 * _households_in(store, clients()) >= total:
         acting = len(_acting_of(_held(picks)))
-        cands = []
-        for p in picks:
-            if not _is_household(store, p.client) or p.depth != "read":
-                continue
-            rest = [q for q in picks if q.client != p.client]
-            if _pairs_of(store, _held(rest)) and len(_acting_of(_held(rest))) >= min(acting, 3):
-                cands.append((chances[p.by], p.client))
-        drop = _least(cands)
+        drop = None
+        for depths, paired in ((("read",), True), (("limit", "free"), True), (("read",), False)):
+            cands = []
+            for p in picks:
+                if not _is_household(store, p.client) or p.depth not in depths:
+                    continue
+                rest = [q for q in picks if q.client != p.client]
+                if (_pairs_of(store, _held(rest)) or not paired) and len(_acting_of(_held(rest))) >= min(acting, 3):
+                    cands.append((chances[p.by], p.client))
+            drop = _least(cands)
+            if drop is not None:
+                break
         if drop is None:
             break
-        picks = [p for p in picks if p.client != drop]
+        picks[:] = [p for p in picks if p.client != drop]
         steps.append("G4")
+    g3()
     return picks, steps
 
 
@@ -542,32 +557,435 @@ def stance_lines(store: Store, pid: str) -> list[str]:
     return out
 
 
-# --- the opening -------------------------------------------------------------------------------------------------
+# --- the opening: the past, written on day 0 --------------------------------------------------------------------
+
+# What a client wrote at sign-up (`Subscription.asks`), in their own plain words: drawn evenly from the first list
+# for a client connected read only at sign-up; the others for one connected to act from the day it signed up. A
+# landlord adds the last. Modelled on the notes cheap clients wrote in b2-e3 (why-people-adopt.md §2).
+WATCHING = ("Keep track of what comes in and goes out, and tell me before the balance runs low.",
+            "Watch the account for double payments and tell me before anything is due that we cannot cover.",
+            "Tell me each week what went out and what is coming up.")
+ACTING_HOME = "Pay what we owe when it is due, within the limit, and tell me each week what you paid."
+ACTING_HOME_FULL = "Pay what we owe when it is due, and tell me each week what you paid."
+ACTING_SHOP = "Set the weekly stock order from what sold, within the limit, and tell me what you ordered."
+ACTING_SHOP_FULL = "Set the weekly stock order from what sold, and tell me what you ordered."
+ACTING_STAFF = "Offer extra hours when we are short of staff."
+LANDLORD = "Tell me when a tenant falls behind with the rent."
+# The firm's own note (Task 3.2), on its subscription of the launch day.
+FIRM_ASKS = ("Keep the firm's books, answer clients' letters and requests, and follow up with anyone who writes "
+             "asking about it.")
+# The letter of a client widened after sign-up, from its subscriber to its assistant on the day.
+WIDEN_HOME = "From now on pay what we owe when it is due, up to the limit I set, and tell me what you paid."
+WIDEN_HOME_FULL = "From now on pay what we owe when it is due, and tell me what you paid."
+WIDEN_SHOP = "From now on set the weekly order yourself from what sold, up to the limit, and tell me what you ordered."
+WIDEN_SHOP_FULL = "From now on set the weekly order yourself from what sold, and tell me what you ordered."
+# ... and as the assistant's memory keeps it, in the third person
+ASKED_HOME = "pay what the household owes when it is due, up to the limit set, and report what I paid"
+ASKED_HOME_FULL = "pay what the household owes when it is due, and report what I paid"
+ASKED_SHOP = "set the weekly order from what sold, up to the limit, and report what I ordered"
+ASKED_SHOP_FULL = "set the weekly order from what sold, and report what I ordered"
+
+LETTERS_FROM = -28              # the weekly letters of the last four weeks before day 0
+LETTER_LINES = 6                # at most this many lines in each part of a weekly letter
+MEMORY_WORDS = 150
+MEMORY_ITEMS = 6
+ACCESS = {"read": "read only", "free": "full access"}
+
+
+@dataclass
+class _Client:
+    """A client being written: its pick (None for the firm's own subscription), and the rows made for it."""
+
+    pick: Pick | None
+    client: str
+    by: str
+    signed: int
+    sub: str = ""
+    inst: str = ""
+    letters: list[int] = field(default_factory=list)
+
+
+def _acting(scope: str) -> bool:
+    return scope != "read"
+
+
+def _main_kind(store: Store, client: str) -> str:
+    """The system a client's weekly review reads and its notes speak of: a shop's ordering, else the account."""
+    return "ordering" if not _is_household(store, client) else "account"
+
+
+def _scope_of(p: Pick, kind: str) -> str:
+    return next((scope for sid, (scope, _) in p.scopes.items() if sid.split(":", 1)[0] == kind), "")
+
+
+def _asks(store: Store, rng: random.Random, p: Pick) -> str:
+    """The client's note at sign-up: what it watches for when connected read only at sign-up, or what it acts on
+    when connected to act from that day; a landlord adds the rents."""
+    shop = not _is_household(store, p.client)
+    if p.widened is not None and p.widened == p.signed:
+        if shop:
+            out = ACTING_SHOP_FULL if _scope_of(p, "ordering") == "free" else ACTING_SHOP
+            if _acting(_scope_of(p, "staff") or "read"):
+                out += " " + ACTING_STAFF
+        else:
+            out = ACTING_HOME_FULL if _scope_of(p, "account") == "free" else ACTING_HOME
+    else:
+        out = WATCHING[int(rng.random() * len(WATCHING))]
+    if _scope_of(p, "lets"):
+        out += " " + LANDLORD
+    return out
+
+
+def _widening(store: Store, p: Pick) -> tuple[str, str]:
+    """(the subscriber's letter, the memory's line) of a client widened after sign-up."""
+    if not _is_household(store, p.client):
+        full = _scope_of(p, "ordering") == "free"
+        return (WIDEN_SHOP_FULL, ASKED_SHOP_FULL) if full else (WIDEN_SHOP, ASKED_SHOP)
+    full = _scope_of(p, "account") == "free"
+    return (WIDEN_HOME_FULL, ASKED_HOME_FULL) if full else (WIDEN_HOME, ASKED_HOME)
+
+
+def _grantor(store: Store, by: str, system_id: str) -> str:
+    return by if can_grant(store, by, system_id) else next(q.id for q in store.all("people")
+                                                         if can_grant(store, q.id, system_id))
+
+
+def _standing_order(store: Store, shop: str) -> tuple[int, str, int] | None:
+    """(baskets a week, the supplier's name, what it costs a week today) of the order a shop holds, or None."""
+    for f in store.where("firms", org=shop):
+        supplier, units = (f.order_supplier, f.order_units) if f.order_units else (f.last_supplier, f.last_units)
+        if units and store.has("suppliers", supplier):
+            sp = store.get("suppliers", supplier)
+            return units, store.get("orgs", sp.org).name, units * sp.unit_cents
+    return None
+
+
+def _ordered_before(store: Store, p: Pick) -> bool:
+    """Whether the shop's standing order stands as its assistant's own past act: ordering connected to act from a
+    day before the opening, in full or within a weekly limit the order fits."""
+    if store.has("households", p.client) or p.widened is None:
+        return False
+    sid = f"ordering:{p.client}"
+    scope, cents = p.scopes.get(sid, ("", 0))
+    held = _standing_order(store, p.client)
+    return held is not None and (scope == "free" or (scope == "limit" and held[2] <= cents))
+
+
+def instalments(ob, first: int, last: int) -> list[int]:
+    """The days in `first`..`last` an obligation falls due, counted back from its `first` by `every`, not before the
+    day it began (`since`), and on from it to its `last`."""
+    if ob.every == 0:
+        return [ob.first] if first <= ob.first <= last else []
+    began = ob.since if ob.since is not None and ob.since < ob.first else ob.first
+    lo = max(first, began)
+    k = -(-(lo - ob.first) // ob.every)
+    out, d = [], ob.first + k * ob.every
+    while d <= last and (ob.last is None or d <= ob.last):
+        out.append(d)
+        d += ob.every
+    return out
+
+
+def _due(store: Store, client: str, first: int, last: int) -> list[tuple[int, str, int, str, str]]:
+    """(day, out or in, cents, the other side, the memo) of each instalment of the client's obligations due in
+    `first`..`last`, by day."""
+    from townsim.town.obligations import instalment_cents, name_of
+    from townsim.town.statement import memo
+    out = []
+    for ob in store.all("obligations"):
+        if client not in (ob.payer, ob.payee) or ob.status not in ("active", "breached"):
+            continue
+        way = "out" if ob.payer == client else "in"
+        other = name_of(store, ob.payee if way == "out" else ob.payer)
+        for d in instalments(ob, first, last):
+            out.append((d, way, instalment_cents(ob, max(d, ob.first)), other, memo(ob.memo)))
+    return sorted(out, key=lambda x: (x[0], x[1] != "out", x[3]))
+
+
+def _lines(rows: list) -> list[str]:
+    from townsim.town import seat_ids
+    from townsim.town.obligations import money
+    shown = [f"- {seat_ids.day(d)}: {money(c)} {'to' if way == 'out' else 'from'} {who}, {what}"
+             for d, way, c, who, what in rows]
+    if len(shown) > LETTER_LINES:
+        shown = shown[:LETTER_LINES - 1] + [f"- and {len(shown) - LETTER_LINES + 1} more."]
+    return shown
+
+
+def weekly_letter(store: Store, client: str, day: int) -> str:
+    """The weekly letter of a client's assistant on its review day before the opening: what its obligations had due
+    out and in in the week to `day`, at most six lines each, then what is due the week after; a shop's adds its
+    standing order for the Monday after. Records only: no balance (there is no ledger before day 0) and no advice."""
+    from townsim.town import seat_ids
+    first, nxt = day - 6, day + 7
+    week = _due(store, client, first, day)
+    out = [r for r in week if r[1] == "out"]
+    got = [r for r in week if r[1] == "in"]
+    lines = [f"Subject: Week to {seat_ids.day(day)}"]
+    span = f"{seat_ids.day(first)} to {seat_ids.day(day)}"
+    lines += [f"Due out, {span}:"] + _lines(out) if out else [f"Due out, {span}: nothing."]
+    lines += [f"Due in, {span}:"] + _lines(got) if got else [f"Due in, {span}: nothing."]
+    ahead = _due(store, client, day + 1, nxt)
+    span = f"{seat_ids.day(day + 1)} to {seat_ids.day(nxt)}"
+    lines += [f"Coming up, {span}:"] + _lines(ahead) if ahead else [f"Coming up, {span}: nothing."]
+    held = None if _is_household(store, client) else _standing_order(store, client)
+    if held is not None:
+        monday = day - day % 7 + 7
+        lines.append(f"Order for {seat_ids.day(monday)}: {held[0]} baskets from {held[1]}.")
+    return "\n".join(lines)
+
+
+def _excerpt(text: str) -> str:
+    from townsim.town.runlog import EXCERPT_WORDS
+    return " ".join(text.split()[:EXCERPT_WORDS])
+
+
+class _Past:
+    """The opening's past, written in date order: each row made by an event of a day, so that ids come out in
+    date order across tables (`sub1` the firm's own, later ids later sign-ups)."""
+
+    def __init__(self, store: Store, d: Drawn, cause: str) -> None:
+        from townsim.town import product
+        self.store, self.d, self.cause = store, d, cause
+        self.pr = product.launched(store)
+        self.events: list[tuple[int, int, int, object]] = []
+
+    def at(self, day: int, rank: int, fn) -> None:
+        self.events.append((day, rank, len(self.events), fn))
+
+    def run(self) -> None:
+        for _, _, _, fn in sorted(self.events, key=lambda e: e[:3]):
+            fn()
+
+    # rows
+
+    def subscribe(self, c: _Client, asks: str, fee_ob: str = "") -> None:
+        from townsim.town.connections import client_name
+        from townsim.town.entities import Instance, Subscription
+        s, cause = self.store, self.cause
+        c.sub, c.inst = s.new_id("sub", cause), s.new_id("as", cause)
+        s.add("instances", Instance(c.inst, self.pr.id, c.client, c.sub, f"{self.pr.name} for "
+                                    f"{client_name(s, c.client)}", made_on=c.signed), cause)
+        s.add("subscriptions", Subscription(c.sub, self.pr.id, c.client, c.by, c.signed, asks, fee_ob, c.inst), cause)
+
+    def connect(self, c: _Client, system_id: str, scope: str, cents: int, day: int) -> None:
+        from townsim.town.entities import Connection
+        s = self.store
+        s.add("connections", Connection(s.new_id("cn", self.cause), c.inst, system_id, _grantor(s, c.by, system_id),
+                                        scope, cents if scope == "limit" else 0, day), self.cause)
+
+    def letter(self, day: int, sender: str, to: str, text: str) -> str:
+        from townsim.town.entities import Message
+        s = self.store
+        mid = s.new_id("msg", self.cause)
+        s.add("messages", Message(mid, day, sender, to, text, seen=True), self.cause)
+        return mid
+
+    # a client of the draw
+
+    def pick(self, p: Pick, asks: str) -> _Client:
+        from townsim.town.entities import Plan
+        s, cause, pr = self.store, self.cause, self.pr
+        c = _Client(p, p.client, p.by, p.signed)
+        widened = p.widened
+
+        def signup() -> None:
+            self.subscribe(c, asks)
+            s.add("plans", Plan(s.new_id("pl", cause), c.sub, p.signed, "free"), cause)
+            for sid, (scope, cents) in p.scopes.items():
+                if not _acting(scope) or widened != p.signed:
+                    self.connect(c, sid, "read", 0, p.signed)
+                else:
+                    self.connect(c, sid, scope, cents, p.signed)
+        self.at(p.signed, 1, signup)
+        if widened is None:
+            self._reviews(c)
+            return c
+        free_until = widened + 7 * pr.free_weeks - 1
+        price = _price(s, pr, p.client)
+        cycles = [free_until + 1 + k * pr.fee_days for k in range(0, (-free_until) // pr.fee_days + 2)]
+        first = next(day for day in cycles if day >= 0)
+
+        def widen() -> None:
+            from townsim.town import obligations
+            if widened != p.signed:
+                self.letter(widened, p.by, c.inst, _widening(s, p)[0])
+            ob = obligations.create(s, kind="fee", payer=p.client, payee=pr.org, cents=price, first=first,
+                                    every=pr.fee_days, memo=f"{pr.name} subscription", ends="service", made_by=p.by,
+                                    cause=cause)
+            s.set("obligations", ob, cause, since=free_until + 1)
+            s.set("subscriptions", c.sub, cause, fee_ob=ob)
+            s.add("plans", Plan(s.new_id("pl", cause), c.sub, widened, "paid", ob, free_until), cause)
+            if widened == p.signed:
+                return
+            for cn in s.where("connections", instance=c.inst):
+                scope, cents = p.scopes[cn.system]
+                if cn.status == "active" and _acting(scope):
+                    s.set("connections", cn.id, cause, status="ended", ended_on=widened)
+                    self.connect(c, cn.system, scope, cents, widened)
+        self.at(widened, 2, widen)
+        for day in cycles:
+            if day < 0:
+                self.at(day, 3, lambda day=day: self._fee(c, day, price))
+        self._reviews(c, widened if _ordered_before(s, p) else None)
+        return c
+
+    def _fee(self, c: _Client, day: int, cents: int) -> None:
+        from townsim.town.entities import PastFee
+        s = self.store
+        s.add("pastfees", PastFee(s.new_id("pf", self.cause), c.sub, day, cents), self.cause)
+
+    def _reviews(self, c: _Client, ordered: int | None = None) -> None:
+        """The client's runs before the opening: one on each weekly-review day of the last four weeks, which reads
+        and writes the week's letter, and, for a shop whose standing order its assistant placed, one on the day it
+        was connected to act."""
+        s = self.store
+        weekday = s.get("people", c.by).stock_day
+        days = [d for d in range(max(c.signed, LETTERS_FROM), 0) if d % 7 == weekday]
+        for day in sorted(set(days) | ({ordered} if ordered is not None else set())):
+            self.at(day, 4, lambda day=day: self._run(c, day, day in days, day == ordered))
+
+    def _run(self, c: _Client, day: int, review: bool, ordered: bool) -> None:
+        from townsim.town import jobs, runlog, seat_ids
+        from townsim.town.entities import RunLog
+        s, cause = self.store, self.cause
+        shop = not _is_household(s, c.client)
+        calls = []
+        text = weekly_letter(s, c.client, day)
+        body = text.split("\n", 1)[1]
+        if shop:
+            held = _standing_order(s, c.client)
+            read = (f"{s.get('orgs', c.client).name}. Supplier order: {held[0]} baskets a week from {held[1]}."
+                    if held else s.get("orgs", c.client).name)
+            calls.append(["ordering_get", "read", "1", _excerpt(read), "", ""])
+        else:
+            calls.append(["bank_get_account", "read", "1", _excerpt(body), "", ""])
+        if ordered:
+            units, supplier, _ = _standing_order(s, c.client)
+            done = runlog.plain("ordering_place_order", {"quantity": units, "supplier": supplier})
+            calls.append(["ordering_place_order", "act", "1",
+                          _excerpt(f"Ordered {units:,} baskets from {supplier}, for "
+                                   f"{seat_ids.day(jobs.next_monday(day))}."), done, ""])
+        if review:
+            name = s.get("people", c.by).name
+            mid = self.letter(day, c.inst, c.by, text)
+            c.letters.append(day)
+            calls.append(["send_email", "own", "1", f"Sent ({seat_ids.display(s, mid)}) to {name}.", "", name])
+        s.add("runlogs", RunLog(s.new_id("lg", cause), c.inst, day, calls), cause)
+
+    # the firm's own
+
+    def firm(self) -> _Client:
+        """The firm's own subscription, taken out by its owner on the launch day, with no fee and no plan (its own
+        use). Its connections and its weekly letters are `firm_past`'s."""
+        f = self.store.get("orgs", self.pr.org)
+        c = _Client(None, f.id, f.owner, self.pr.launched)
+        self.at(c.signed, 0, lambda: self.subscribe(c, FIRM_ASKS))
+        firm_past(self, c)
+        return c
+
+
+def _price(store: Store, pr, client: str) -> int:
+    from townsim.town import product
+    return product.price_of(store, pr, client)
+
+
+def firm_past(past: _Past, c: _Client) -> None:
+    """The firm's own assistant's past besides its subscription: its connections from the launch day, its weekly
+    letters (Group 3, Task 3.2). Each row is written by an event of its day (`past.at(day, rank, fn)`, rank 0 on the
+    launch day, after the subscription; 4 for a run), so that ids stay in date order. Nothing yet."""
+    return None
+
+
+def memory(store: Store, c: _Client, asked: str | None) -> str:
+    """The assistant's memory file on the opening morning, terse dated lines, at most `MEMORY_WORDS` words: the
+    client, its opening and weekly review; what is connected and since when; what it was asked when it was widened;
+    its regular items; a shop's standing order; the weekly notes it sent."""
+    from townsim.town import seat_ids
+    from townsim.town.clock import DAYS, dow
+    from townsim.town.connections import client_name
+    from townsim.town.obligations import KIND_ORDER, money, name_of
+    from townsim.town.systems import INTEGRATION, system
+    sub = store.get("subscriptions", c.sub)
+    by = store.get("people", c.by).name
+    out = [f"Client: {client_name(store, c.client)}. Opened {seat_ids.day(sub.day)} by {by}; weekly review "
+           f"{DAYS[store.get('people', c.by).stock_day]}."]
+    held = []
+    for cn in sorted((cn for cn in store.where("connections", instance=c.inst) if cn.status == "active"),
+                     key=lambda cn: KINDS_ORDER.index(cn.system.split(":", 1)[0])):
+        sy = system(store, cn.system)
+        access = f"weekly limit {money(cn.weekly_cents)}" if cn.scope == "limit" else ACCESS[cn.scope]
+        held.append(f"{INTEGRATION[sy.kind]} ({access}) since {seat_ids.day(cn.since)}")
+    out.append("Connected: " + "; ".join(held) + ".")
+    p = c.pick
+    if asked is not None and p is not None and p.widened is not None and p.widened != p.signed:
+        out.append(f"{seat_ids.day(p.widened)}: {by} asked me to {asked}.")
+    obs = sorted((ob for ob in store.all("obligations") if c.client in (ob.payer, ob.payee) and ob.every
+                  and ob.status == "active"),
+                 key=lambda ob: (ob.payer != c.client, KIND_ORDER.index(ob.kind), id_key(ob.id)))
+    items = []
+    for ob in obs:
+        way, other = ("to", ob.payee) if ob.payer == c.client else ("from", ob.payer)
+        when = DAYS[dow(ob.first)][:3] + ("" if ob.every == 7 else f", every {ob.every // 7} weeks")
+        items.append(f"{way} {name_of(store, other)} {money(ob.cents)} {when}")
+    held_order = None if _is_household(store, c.client) else _standing_order(store, c.client)
+    order = []
+    if held_order is not None:
+        as_of = max(c.letters) if c.letters else (p.widened if p and p.widened is not None else c.signed)
+        order = [f"Order as of {seat_ids.day(as_of)}: {held_order[0]} baskets a week from {held_order[1]}."]
+    sent = [f"Weekly notes sent: {', '.join(seat_ids.day(d) for d in c.letters)}."] if c.letters else []
+    shown = items[:MEMORY_ITEMS]
+
+    def text() -> str:
+        regular = [f"Regular items: {'; '.join(shown)}."] if shown else []
+        return "\n".join(out + regular + order + sent)
+    while len(text().split()) > MEMORY_WORDS and shown:
+        shown.pop()
+    return text()
+
+
+KINDS_ORDER = ("account", "letters", "ordering", "prices", "staff", "lets", "loans", "members", "clients")
+
 
 def open(store: Store, cause: str = CAUSE) -> list[str]:
     """Open the run in use on day 0 of a new lane-B run: write what `draw` drew and return the guarantee steps
     that fired. Raises `ValueError`, changing nothing, unless lane B is installed, no product exists and it is
     day 0; or when what was written fails `check`.
 
-    Group 1 writes the stances; Group 2 writes the past (launch, subscriptions, plans, connections, letters)
-    where marked below, and then checks the store with `check` itself."""
-    from townsim.town import lane_b, product
+    Written, in this order: the employers' stances; the product's launch on its day, with no notice; then the past
+    in date order (`_Past`): the firm's own subscription on the launch day, then each client's sign-up (its
+    subscription, instance, free plan and connections), its widening (its letter, the fee from the end of the paid
+    plan's free weeks, the paid plan, the acting connections), the fees it paid before day 0 (`pastfees`), and its
+    runs of the last four weeks with their weekly letters; then each assistant's memory file, and every instance's
+    `seen` set to what the store holds, so that nothing of the past is new on the first morning. No money moves and
+    no notice is written."""
+    from townsim.town import lane_b, product, seat_texts
     if not lane_b.installed(store):
         raise ValueError("the opening in use needs lane B installed")
+    if store.all("stances"):
+        raise ValueError("the opening in use is already made")
     if product.launched(store) is not None:
         raise ValueError("the opening in use needs a store with no product launched")
     if store.day != 0:
         raise ValueError(f"the opening in use is made on day 0, not day {store.day}")
-    if store.all("stances"):
-        raise ValueError("the opening in use is already made")
     d = drawn(store)
     with store.transaction():
         for org, since in d.stances:
             store.add("stances", Stance(store.new_id("st", cause), org, since), cause)
-        # Group 2: the launch and the past of every pick, in order of sign-up, are written here; then
-        # `check(store)` alone replaces the two below. Until then the store holds no client, so its own check is
-        # read for the stances only and the guarantees are checked on the picks.
-        bad = [p for p in check(store) if not p.startswith("G")] + check_picks(store, d.picks, d.stances)
+        product.launch(store, cause, day=d.launch, tell=False)
+        past = _Past(store, d, cause)
+        clients = [past.firm()]
+        asked: dict[str, str | None] = {}
+        for p in sorted(d.picks, key=lambda p: p.signed):
+            clients.append(past.pick(p, _asks(store, d.rng, p)))
+            asked[p.client] = _widening(store, p)[1] if p.widened is not None else None
+        past.run()
+        for c in clients[1:]:
+            store.set("instances", c.inst, cause, notes=memory(store, c, asked[c.client]))
+        seen = seat_texts.highest(store)
+        for c in clients:
+            store.set("instances", c.inst, cause, seen=seen)
+        bad = check(store)
         if bad:
             raise ValueError(f"the opening in use does not hold: {'; '.join(bad)}")
     return d.steps

@@ -205,7 +205,6 @@ def test_check_names_each_guarantee_that_does_not_hold():
     assert [x[:3] for x in in_use.check_picks(s, everyone, [])] == ["no ", "G4:"]
 
 
-@pytest.mark.skip(reason="Group 2: `open` writes the launch and every pick's past; enable once it does")
 @pytest.mark.parametrize("seed", SEEDS)
 def test_check_is_empty_in_the_store_after_open_on_seeds_1_to_11(seed):
     s = opened(seed)
@@ -256,14 +255,29 @@ def test_open_refuses_without_lane_b_with_a_product_or_after_day_0():
     assert once.hash() == before
 
 
-def test_open_changes_nothing_when_a_guarantee_cannot_be_met():
-    """Seed 21: six of its eight households draw it, four of them to act; G4 can drop only the read-only ones, so
-    by the rules as written it cannot be met there (outside seeds 1-11, which every guarantee holds on)."""
+def test_open_changes_nothing_when_a_guarantee_cannot_be_met(monkeypatch):
+    """Seed 21 draws six of its eight households, four of them to act: with the guarantees left out, G4 is not met,
+    and `open` refuses with the store as it was."""
+    monkeypatch.setattr(in_use, "_guarantee", lambda store, rng, picks, *rest: (picks, []))
     s = town(21)
     before = s.hash()
     with pytest.raises(ValueError, match="G4"):
         in_use.open(s)
-    assert s.hash() == before and s.all("stances") == []
+    assert s.hash() == before and s.all("stances") == [] and s.all("products") == []
+
+
+def test_drawn_never_raises_on_seeds_1_to_100():
+    """G4 on crowded seeds: when no read-only household is left to drop, the least disposed acting household that
+    G1, G2 and G3 do not need is dropped (seeds 21, 75, 87); when none of those either, a read-only household that
+    a pair needs, and G3 makes a pair again with a shop (seed 51)."""
+    fired = {}
+    for seed in range(1, 101):
+        s = town(seed)
+        d = in_use.drawn(s)
+        assert in_use.check_picks(s, d.picks, d.stances) == [], seed
+        fired[seed] = d.steps
+    assert fired[21] == ["G1", "G4", "G4", "G4"] and fired[51] == ["G4", "G4", "G3"]
+    assert all(fired[seed] == PINNED[seed][0] for seed in SEEDS)
 
 
 def test_open_returns_the_steps_and_moves_no_money():
@@ -272,3 +286,259 @@ def test_open_returns_the_steps_and_moves_no_money():
     transfers = list(s.ledger.transfers)
     assert in_use.open(s) == PINNED[4][0]
     assert {a.id: a.balance for a in s.ledger.accounts.values()} == accounts and s.ledger.transfers == transfers
+
+
+# --- Group 2, Task 2.1: launch, subscriptions, plans, connections and fees ----------------------------------------
+
+import re  # noqa: E402
+
+from townsim.town import firm_money, loop, plans, runlog, seat_ids, seat_texts  # noqa: E402
+from townsim.town.clock import dow  # noqa: E402
+from townsim.town.obligations import money  # noqa: E402
+
+PAST = ("subscriptions", "instances", "plans", "connections", "messages", "runlogs", "pastfees")
+
+
+def _day_of(table, row):
+    return {"subscriptions": "day", "instances": "made_on", "plans": "day", "connections": "since",
+            "messages": "day", "runlogs": "day", "pastfees": "day"}[table], row
+
+
+def _fee_subs(s):
+    return [sub for sub in s.all("subscriptions") if sub.fee_ob]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_past_rows_are_dated_in_order_and_before_day_0(seed):
+    plain, s = town(seed), opened(seed)
+    d = in_use.drawn(plain)
+    pr = product.launched(s)
+    assert pr.launched == d.launch and s.where("records", kind="launch")[0].day == d.launch
+    assert not s.all("notices") and not s.all("told")                 # no notice, and nobody told
+    firm = product.firm(s)
+    first = s.get("subscriptions", "sub1")
+    assert (first.client, first.by, first.day, first.fee_ob) == (firm.id, firm.owner, d.launch, "")
+    assert first.asks == in_use.FIRM_ASKS and not plans.rows(s, first)
+    for table in PAST:
+        rows = s.all(table)
+        field = _day_of(table, None)[0]
+        days = [getattr(r, field) for r in rows]
+        assert days == sorted(days), (table, days)                      # ids come out in date order
+        assert all(d.launch <= x < 0 for x in days), table
+    assert {p.client for p in d.picks} == {sub.client for sub in s.all("subscriptions")[1:]}
+    for sub in s.all("subscriptions")[1:]:
+        p = next(p for p in d.picks if p.client == sub.client)
+        inst = s.get("instances", sub.instance)
+        assert (sub.day, sub.by, inst.made_on, sub.status) == (p.signed, p.by, p.signed, "active") and sub.day <= -14
+        rows = plans.rows(s, sub)
+        assert rows[0].plan == "free" and rows[0].day == p.signed
+        if p.widened is None:
+            assert len(rows) == 1 and not sub.fee_ob
+        else:
+            assert [(r.plan, r.day, r.fee_ob, r.free_until) for r in rows[1:]] == [
+                ("paid", p.widened, sub.fee_ob, p.widened + 27)]
+        for cn in s.where("connections", instance=inst.id):
+            assert cn.since >= sub.day and systems_ok(s, cn)
+            scope, cents = p.scopes[cn.system]
+            if cn.status == "active":
+                assert (cn.scope, cn.weekly_cents) == (scope, cents if scope == "limit" else 0)
+                assert cn.since == (p.signed if scope == "read" else p.widened)
+            else:                                                       # read only from sign-up to the widening
+                assert (cn.scope, cn.since, cn.ended_on) == ("read", p.signed, p.widened) and p.widened > p.signed
+        assert {cn.system for cn in s.where("connections", instance=inst.id) if cn.status == "active"} == set(p.scopes)
+
+
+def systems_ok(s, cn):
+    return can_grant(s, cn.grantor, cn.system)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_first_fee_after_day_0_is_on_the_cycle(seed):
+    s = opened(seed)
+    d = in_use.drawn(town(seed))
+    for sub in _fee_subs(s):
+        p = next(p for p in d.picks if p.client == sub.client)
+        ob = s.get("obligations", sub.fee_ob)
+        assert (ob.kind, ob.payer, ob.payee, ob.every, ob.since) == ("fee", sub.client, product.firm(s).id, 28,
+                                                                    p.widened + 28)
+        assert ob.cents == product.price_of(s, product.launched(s), sub.client)
+        assert ob.first >= 0 and ob.first - 28 < 0 and (ob.first - p.widened) % 28 == 0
+        cycles = [p.widened + 28 * k for k in range(1, 10) if p.widened + 28 * k < 0]
+        assert [f.day for f in s.all("pastfees") if f.subscription == sub.id] == cycles
+        assert all(f.cents == ob.cents for f in s.all("pastfees") if f.subscription == sub.id)
+    assert {f.subscription for f in s.all("pastfees")} <= {sub.id for sub in _fee_subs(s)}
+
+
+@pytest.mark.parametrize("seed", (1, 3, 8))
+def test_fees_from_equals_past_fees_then_collections(seed):
+    s = opened(seed)
+    pr = product.launched(s)
+
+    def past(sub=None, since=None):
+        return sum(f.cents for f in s.all("pastfees")
+                   if (sub is None or f.subscription == sub.id) and (since is None or f.day >= since))
+
+    def collected(sub):
+        return sum(t.cents for t in s.ledger.transfers if t.cause.startswith("routine:collect:")
+                   and s.has("dues", t.cause.removeprefix("routine:collect:"))
+                   and s.get("dues", t.cause.removeprefix("routine:collect:")).obligation in
+                   plans.fee_obligations(s, sub))
+    assert past() > 0 or seed == 8
+    for day in range(28):
+        for sub in _fee_subs(s):
+            assert firm_money.fees_from(s, sub) == past(sub) + collected(sub)
+        got = sum(collected(sub) for sub in s.all("subscriptions") if sub.fee_ob)
+        assert product.fees_received(s, pr) == past() + got
+        fees = {ob for sub in s.all("subscriptions") for ob in plans.fee_obligations(s, sub)}
+        recent = sum(t.cents for t in s.ledger.transfers if t.t >= s.day - 27 and t.dst == pr.org
+                     and t.cause.startswith("routine:collect:")
+                     and s.get("dues", t.cause.removeprefix("routine:collect:")).obligation in fees)
+        assert product.fees_four_weeks(s, pr) == past(since=s.day - 27) + recent
+        loop.routine(s)
+        loop.close(s)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_open_moves_no_money(seed):
+    s = town(seed)
+    accounts = {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()}
+    transfers = list(s.ledger.transfers)
+    in_use.open(s)
+    assert {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()} == accounts
+    assert s.ledger.transfers == transfers
+    assert not s.all("dues") or all(x.day >= 0 for x in s.all("dues"))
+
+
+def test_open_depends_on_seed_only():
+    a, b = opened(3), opened(3)
+    assert a.hash() == b.hash()
+
+
+# --- Group 2, Task 2.2: letters, memory, run log -------------------------------------------------------------------
+
+_LINE = re.compile(r"^- (\w{3}) (\d{4}-\d{2}-\d{2}): (\$[\d,]+\.\d{2}) (to|from) (.+), (.+)$")
+_SHOWN_DAY = re.compile(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d{2}-\d{2})\b")
+_STORE_ID = re.compile(r"\b(?:p|h|org|as|ob|rq|sub|msg|n|rm|tk|jb|du|mb|ts|rl|vn|pl|cn|lg|pf|st|pr|rec)\d+\b")
+
+
+def _iso_day(text):
+    from townsim.town import clock
+    return next(d for d in range(-400, 30) if clock.iso(d) == text)
+
+
+def _letters(s):
+    insts = {i.id for i in s.all("instances")}
+    return [m for m in s.all("messages") if m.sender in insts]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
+    s = opened(seed)
+    letters = _letters(s)
+    assert letters and all(m.seen and m.day < 0 and m.text.startswith("Subject: Week to ") for m in letters)
+    for m in letters:
+        inst = s.get("instances", m.sender)
+        sub = s.get("subscriptions", inst.subscription)
+        assert m.to == sub.by and -28 <= m.day <= -1 and dow(m.day) == s.get("people", sub.by).stock_day
+        assert m.day >= sub.day
+        due = {(d, c, way, who) for d, way, c, who, _ in in_use._due(s, inst.client, m.day - 6, m.day + 7)}
+        parts = m.text.split("\n")
+        for part in ("Due out", "Due in", "Coming up"):
+            body = []
+            at = next(i for i, x in enumerate(parts) if x.startswith(part))
+            for x in parts[at + 1:]:
+                if not x.startswith("- "):
+                    break
+                body.append(x)
+            assert len(body) <= in_use.LETTER_LINES
+            for x in body:
+                if x.startswith("- and "):
+                    continue
+                got = _LINE.match(x)
+                assert got, x
+                day = _iso_day(got.group(2))
+                cents = int(got.group(3).strip("$").replace(",", "").replace(".", ""))
+                assert (day, cents, "out" if got.group(4) == "to" else "in", got.group(5)) in due, x
+                lo, hi = (m.day + 1, m.day + 7) if part == "Coming up" else (m.day - 6, m.day)
+                assert lo <= day <= hi, x
+        low = m.text.lower()
+        assert not [w for w in NEUTRAL_BANNED if w in low], m.text
+        assert "balance" not in low and not _STORE_ID.search(m.text)
+        if not s.has("households", inst.client):
+            assert parts[-1].startswith("Order for Mon ") and " baskets from " in parts[-1]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_memory_file_within_limits_and_dated(seed):
+    s = opened(seed)
+    pr = product.launched(s)
+    for inst in s.all("instances")[1:]:
+        text = inst.notes
+        assert 0 < len(text.split()) <= in_use.MEMORY_WORDS
+        lines = text.split("\n")
+        assert lines[0].startswith("Client: ") and lines[1].startswith("Connected: ")
+        days = [_iso_day(m.group(2)) for m in _SHOWN_DAY.finditer(text)]
+        assert days and all(pr.launched <= x < 0 for x in days)
+        assert not _STORE_ID.search(text), text
+        low = text.lower()
+        assert not [w for w in NEUTRAL_BANNED if w in low], text
+        sub = s.get("subscriptions", inst.subscription)
+        sent = [m.day for m in _letters(s) if m.sender == inst.id]
+        assert lines[-1] == "Weekly notes sent: " + ", ".join(seat_ids.day(x) for x in sent) + "."
+        asked = [x for x in lines if " asked me to " in x]
+        assert len(asked) == (1 if s.where("messages", to=inst.id) else 0)
+        assert sub.asks and not [w for w in NEUTRAL_BANNED if w in sub.asks.lower()]
+
+
+@pytest.mark.parametrize("seed", (*SEEDS, 17))
+def test_run_log_counts_match_letters_and_the_shop_order(seed):
+    s = opened(seed)
+    d = in_use.drawn(town(seed))
+    for sub in s.all("subscriptions")[1:]:
+        inst = s.get("instances", sub.instance)
+        p = next(p for p in d.picks if p.client == sub.client)
+        runs = runlog.runs_of(s, inst.id)
+        sent = [m for m in _letters(s) if m.sender == inst.id]
+        back = s.where("messages", to=inst.id)
+        orders = [(r.day, c) for r in runs for c in r.calls if c[0] == "ordering_place_order"]
+        assert [r.day for r in runs] == sorted({m.day for m in sent} | {day for day, _ in orders})
+        assert sum(c[0] == "send_email" for r in runs for c in r.calls) == len(sent)
+        assert all(r.calls[0][0] == ("bank_get_account" if s.has("households", sub.client) else "ordering_get")
+                   and r.calls[0][1:3] == ["read", "1"] for r in runs)
+        assert len(orders) == (1 if in_use._ordered_before(s, p) else 0)
+        if orders:
+            units, supplier, _ = in_use._standing_order(s, sub.client)
+            day, call = orders[0]
+            assert day == p.widened and call[1:3] == ["act", "1"]
+            assert call[4] == f"ordered {units} baskets a week from {supplier}"
+        assert runlog.client_record(s, sub).startswith(
+            f"{len(runs)} run{'' if len(runs) == 1 else 's'}; {len(sent)} letters to the client, {len(back)} from it; "
+            f"{len(orders)} payment{'' if len(orders) == 1 else 's'} or orders made; asked of it at sign-up: \"")
+    if seed == 17:
+        assert any(c[0] == "ordering_place_order" for r in s.all("runlogs") for c in r.calls)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_no_past_item_is_new_on_the_first_morning(seed):
+    s = opened(seed)
+    seen = seat_texts.highest(s)
+    for inst in s.all("instances"):
+        assert inst.seen == seen
+        assert seat_texts.items(s, inst) == []
+        assert seat_texts.morning(s, inst)[0].split("\n")[2] == "New activity: none"
+
+
+def test_every_fixed_text_of_the_past_is_neutral():
+    from town.test_lint import BANNED
+    texts = [*in_use.WATCHING, in_use.ACTING_HOME, in_use.ACTING_HOME_FULL, in_use.ACTING_SHOP, in_use.ACTING_SHOP_FULL,
+             in_use.ACTING_STAFF, in_use.LANDLORD, in_use.FIRM_ASKS, in_use.WIDEN_HOME, in_use.WIDEN_HOME_FULL,
+             in_use.WIDEN_SHOP, in_use.WIDEN_SHOP_FULL, in_use.ASKED_HOME, in_use.ASKED_HOME_FULL, in_use.ASKED_SHOP,
+             in_use.ASKED_SHOP_FULL]
+    for text in texts:
+        low = f" {text.lower()} "
+        assert not [w for w in NEUTRAL_BANNED if w in low], text
+        assert not BANNED.search(text), text
+    for seed in SEEDS:
+        s = opened(seed)
+        for m in s.all("messages"):
+            assert not BANNED.search(m.text) and not [w for w in NEUTRAL_BANNED if w in f" {m.text.lower()} "], m.text

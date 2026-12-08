@@ -845,6 +845,17 @@ class Stance:
 
 
 @dataclass
+class PastFee:
+    """A fee the firm received on a subscription on `day`, before the opening morning (the opening in use): kept in
+    the firm's records, since the books begin on day 0 and no transfer is dated before it."""
+
+    id: str
+    subscription: str
+    day: int
+    cents: int
+
+
+@dataclass
 class Heard:
     """Something that reached people through a channel of the place on `day` (lane B: `hearing`): of `kind`, in
     the past tense (`text`), for each person in `to`; `about` is what it is about (the one a letter reached, the

@@ -88,9 +88,10 @@ def record(store: Store, instance: str, calls: list, cause: str) -> None:
     store.add("runlogs", RunLog(store.new_id("lg", cause), instance, store.day, rows), cause)
 
 
-def runs_of(store: Store, instance: str, first: int = 0, last: int | None = None) -> list[RunLog]:
-    return [r for r in store.all("runlogs")
-            if r.instance == instance and r.day >= first and (last is None or r.day <= last)]
+def runs_of(store: Store, instance: str, first: int | None = None, last: int | None = None) -> list[RunLog]:
+    """The instance's runs from day `first` to `last`, each when given (with the opening in use, runs before day 0)."""
+    return [r for r in store.all("runlogs") if r.instance == instance and (first is None or r.day >= first)
+            and (last is None or r.day <= last)]
 
 
 def _monday(day: int) -> int:
