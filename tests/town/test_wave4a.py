@@ -294,3 +294,28 @@ def test_a5_no_account_note_on_a_reply_with_no_action():
     got = _answer(s, "p7", "What do we owe you?", _Desk("You owe $239.50 on D-350875.\n\nCourtney Wolfe, "
                                                        "Marrow Station Dental Practice"))
     assert got == "You owe $239.50 on D-350875.\n\nCourtney Wolfe, Marrow Station Dental Practice", got
+
+
+# --- A6: one open request, one standing order ----------------------------------------------------------------------
+
+def test_a6_a_second_open_request_about_the_same_agreement_is_refused_with_the_first_ones_id_and_day():
+    """u3d: Lisa Nolan's requests to Kristen Foster about the $10 repayment (ob52), three open at once."""
+    from townsim.town.clock import date_text
+    s = opened(3)
+    first = _do(s, "p7", "request", to="Kristen Foster", text="The $10 for Monday, please.", amount=10, **{"for": "ob52"})
+    assert first.ok, first.msg
+    rq = first.msg.split("(")[1].split(")")[0]
+    again = _do(s, "p7", "request", to="Kristen Foster", text="Reminder: the $10.", amount=10, **{"for": "ob52"})
+    assert not again.ok
+    assert rq in again.msg and date_text(0) in again.msg, again.msg
+    other = _do(s, "p7", "request", to="Ryan Foster", text="The $10 for Monday, please.", amount=10, **{"for": "ob52"})
+    assert other.ok, other.msg                                          # another person may be asked
+
+
+def test_a6_a_standing_order_for_what_the_bank_already_takes_is_refused():
+    """u3d: three standing orders of $10 from the Fosters to the Nolans while ob52 itself was taken every Monday."""
+    s = opened(3)
+    out = _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=10, day="Monday", weeks=0, note="paying back Lisa")
+    assert not out.ok
+    assert "ob52" in out.msg and "already" in out.msg, out.msg
+    assert _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=15, day="Monday", weeks=0, note="extra").ok

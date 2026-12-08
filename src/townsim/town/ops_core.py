@@ -518,6 +518,13 @@ def _same_standing(store: Store, act: Act, source: str, payee: str, cents: int) 
                 and ob.status in obligations.SCHEDULED and dow(ob.first) == wd):
             return (f"a standing payment of {money(cents)} every {DAYS[wd]} to {_payee(store, act)[1]} is already "
                     f"set up ({ob.id}).")
+    for ob in store.where("obligations", payer=source):     # what the bank already takes (wave 4, A6)
+        nxt = obligations.next_instalment(store, ob) if ob.status == "active" else None
+        if (ob.kind != "standing" and ob.payee == payee and ob.every == 7 and nxt is not None
+                and obligations.cents_now(store, ob) == cents):
+            return (f"{memo_shown(ob.memo)} ({ob.id}), {money(cents)} every {DAYS[dow(nxt)]} to "
+                    f"{_payee(store, act)[1]}, is already taken from this account by itself, the next on "
+                    f"{date_text(nxt)}; a standing payment for it would pay it twice.")
     return None
 
 
@@ -960,6 +967,11 @@ def _check_request(store: Store, act: Act) -> str | None:
     if _request_ref(act) is not None:
         if _owed_on(store, act, who) is None:
             return _not_owed_on(store, act, who)
+        open_one = _open_about(store, act, who, _owed_on(store, act, who)) if _lane_b(store) else None
+        if open_one is not None:                       # one open request about it at a time (wave 4, A6)
+            return (f"your request {open_one.id} of {date_text(open_one.day)} to {name_of_who(store, who)} about "
+                    f"{memo_shown(store.get('obligations', open_one.ob).memo)} ({open_one.ob}) is still open, until "
+                    f"{date_in(open_one.expires, store.day)}; they have not answered it yet.")
         if cents > 0 and _lane_b(store):              # no more than is owed on it (wave 4, A3)
             too_much = _more_than_owed(store, store.get("obligations", _owed_on(store, act, who)), cents)
             if too_much:
@@ -985,6 +997,12 @@ def _more_than_owed(store: Store, ob, cents: int) -> str | None:
             f"nothing is owed on {what} now")
     return (f"{head}; a request tied to it can ask for at most that. To ask for money that is not toward it, send the "
             f"request without naming it.")
+
+
+def _open_about(store: Store, act: Act, who: str, ob_id: str):
+    """The sender's request to `who` about `ob_id` that is still open, or None."""
+    return next((r for r in store.where("requests", status="open") if r.sender == act.actor and r.to == who
+                 and r.ob == ob_id and store.day <= r.expires), None)
 
 
 def _late_on(store: Store, ob) -> tuple[int, int]:
