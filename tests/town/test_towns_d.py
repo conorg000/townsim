@@ -184,23 +184,18 @@ def test_a_stopped_or_breached_agreement_can_be_named_and_is_told_as_it_stands(s
     assert do(s, debtor, "stop", id=ob).ok
     on = date_text(s.day)
     _days(s, 15)
-    late = sum(d.cents - d.paid for d in obligations.owed_dues(s, ob))
-    assert late >= 600
+    # wave 4, A2: a stopped agreement stops; nothing falls due on it after the stop, and it is told as it stands
+    assert not obligations.owed_dues(s, ob)
     out = do(s, debtor, "stop", id=ob)
-    assert out.msg == (f"Not done: {ob} was stopped by you on {on}; {money(late)} remains owed "
-                       f"on it and can be paid."), out.msg
+    assert out.msg == f"Not done: {ob} was stopped by you on {on}; nothing remains owed on it.", out.msg
     out = do(s, debtor, "propose_end", id=ob)
     assert out.msg.startswith(f"Not done: {ob} was stopped by you on {on};"), out.msg
     out = do(s, lender, "stop", id=ob)
     assert not out.ok and "nothing with the id" not in out.msg and ob in out.msg, out.msg
     text = _view(s, debtor)
-    worry = next(x for x in text.splitlines() if x.startswith("What worries you:"))
-    assert f"you stopped it on {on}, so nothing is taken for it" in worry, worry
-    going = [x for x in text.splitlines() if f"({ob}" in x and x.startswith("  ")]
-    assert going and all(f"stopped on {on}, not taken" in x for x in going), going
-    worry = next(x for x in _view(s, lender).splitlines() if x.startswith("What worries you:"))
-    assert "keeps up the $3.00 a week" not in worry or "stopped" in worry, worry
-    assert do(s, debtor, "pay", to=s.get("people", lender).name, amount=9, **{"for": ob}).ok
+    assert not [x for x in text.splitlines() if f"({ob}" in x and "next" in x], text      # nothing more scheduled
+    out = do(s, debtor, "pay", to=s.get("people", lender).name, amount=9, **{"for": ob})
+    assert out.ok and f"it was stopped on {on}" in out.msg, out.msg                      # an ordinary payment, said so
 
 
 @pytest.mark.parametrize("seed", [2, 3])
@@ -260,6 +255,9 @@ def test_a_desk_has_no_page_and_a_letter_naming_its_signer_does_not_call_the_sig
     who = next(p.id for p in s.all("people") if p.age >= 18)
     for d in s.all("desks"):
         org = s.get("orgs", d.org).name
+        if not s.get("orgs", d.org).outside:            # the bank in the place has its page and a desk (wave 4, A7)
+            assert do(s, who, "read_page", of=org).ok
+            continue
         out = do(s, who, "read_page", of=org)
         site = next((pg.url for pg in s.all("pages") if pg.kind == "prepared" and pg.title == org), None)
         assert out.msg == (f"Not done: {org} is not a business in {s.place}; its website is {site} (look_up reads it), "

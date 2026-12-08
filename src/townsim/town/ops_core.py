@@ -710,6 +710,8 @@ def _addressee(store: Store, act: Act) -> tuple[str, str] | None:
         return who, ""
     if who is not None and store.has("orgs", who):
         org = store.get("orgs", who)
+        if not org.outside and _desk(store, org.id) and _lane_b(store):     # the bank's desk (wave 4, A7)
+            return org.id, org.id
         if (org.owner or org.contact) and not org.outside:
             return org.owner or org.contact, org.id
         if org.outside and _desk(store, org.id):     # an outside organisation that answers its email

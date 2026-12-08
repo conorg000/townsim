@@ -503,6 +503,12 @@ def _business_page(store: Store, org) -> str | None:
         return (f"{org.name}, a food shop run by {store.get('people', org.owner).name}. A basket of food: "
                 f"{money(rows[0].price)}.")
     if org.kind == "bank" and org.contact and store.has("people", org.contact):
+        from townsim.town import desks
+        d = desks.desk_of(store, org.id)
+        if d is not None:                   # its desk answers letters; its staff decide requests (wave 4, A7)
+            return (f"{org.name}, {store.place} branch. Accounts, savings and loans for households and businesses in "
+                    f"{store.place}. Letters to the bank about a loan are answered by {d.signer}, {d.title}; "
+                    f"requests to it reach {store.get('people', org.contact).name}.")
         return (f"{org.name}, {store.place} branch. Accounts, savings and loans for households and businesses in "
                 f"{store.place}. Letters to "
                 f"the bank reach {store.get('people', org.contact).name}.")

@@ -74,7 +74,8 @@ def test_install_makes_a_desk_per_outside_organisation():
     assert got == [(AGENCY, "agency", "Lettings"), (SUP1, "supplier", "Trade sales"), (SUP2, "supplier", "Trade sales"),
                    (INVESTOR, "investor", "Investments"),
                    ("org4", "energy", "Customer accounts"), ("org2", "office", "Correspondence"),
-                   ("org14", "trades", "Accounts"), ("org1", "employer", "Payroll")]
+                   ("org14", "trades", "Accounts"), ("org1", "employer", "Payroll"),
+                   ("org9", "bank", "Loans")]                       # the lender in the place (wave 4, A7)
     people = {p.name for p in s.all("people")}
     assert all(len(d.signer.split()) == 2 and d.signer not in people for d in s.all("desks"))
     assert len(s.all("spending")) == 9 and not desks.install(s)

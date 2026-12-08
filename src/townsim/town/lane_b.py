@@ -44,6 +44,7 @@ nothing."""
     desks.install(store, cause)
     from townsim.town import bills
     bills.install(store, cause)
+    desks.bank_desk(store, cause)               # the lender's desk, after the others (wave 4, A7)
     if store.day == 0:                          # wave 4, C1 rework: what is left in an ordinary week, put by, and
         from townsim.town import pastlines      # savings that could have held the weeks before the opening
         desks.put_by(store, cause)

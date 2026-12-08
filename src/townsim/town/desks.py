@@ -46,7 +46,8 @@ FALLBACK = "Thank you for your email. We have noted it."
 TITLES = {"agency": "Lettings", "supplier": "Trade sales", "investor": "Investments",
           "energy": "Customer accounts", "office": "Correspondence", "trades": "Accounts", "employer": "Payroll",
           "water": "Customer accounts", "county": "Rates", "phone": "Customer accounts", "insurer": "Policies",
-          "dentist": "Reception", "vet": "Reception"}                    # the last six: the billers (`bills`)
+          "dentist": "Reception", "vet": "Reception",                    # the six before: the billers (`bills`)
+          "bank": "Loans"}                                               # the lender in the place (wave 4, A7)
 ORG_KINDS = {"agency": "agency", "supplier": "supplier", "investor": "investor",
              "energy": "utility", "office": "region", "trades": "trades", "employer": "employer"}
 MORE_KINDS = ("energy", "office", "trades", "employer")     # every other organisation beyond the place on a statement
@@ -151,6 +152,14 @@ ROLES = {
             + _TERMS + " It answers questions about its bills and payments from its records. It does not change "
             "bills or fees in reply to email.",
             _REFUND),
+    "bank": ("the savings bank of {place}",
+             "{org} keeps accounts and savings and lends to households and businesses in {place}; a loan is repaid by "
+             "a weekly payment the bank takes on its day. It answers its borrowers' questions about their loans from "
+             "its records: the weekly payment, the payments made and still to make, what is overdue, and the last "
+             "payment. It changes nothing in reply to a letter: a new loan, or a change to one, is asked of the bank "
+             "by a request, which its staff decide. It discusses a loan only with the household or business it lends "
+             "to or someone writing for them.",
+             "None."),
     "investor": ("an investment firm",
                  "You look after {org}'s investment in {F}, a small software firm in {place} that sells {P}. Every four "
                  "weeks you write to {owner} asking for the month's figures and how the business is going, and you "
@@ -211,6 +220,26 @@ def install(store: Store, cause: str = "routine:desks") -> list[str]:
     card_spending(store, cause)
     opening_deliveries(store, cause)
     return out
+
+
+def bank_desk(store: Store, cause: str) -> list[str]:
+    """Wave 4, A7: a desk for the bank in the place, the lender, answering the letters addressed to it from its loan
+    records; made after every other desk (`lane_b.install`), its signer drawn on its own stream, so that no other
+    desk's id or name moves. Requests to the bank still reach its staff. Making it again changes nothing."""
+    from townsim.town.entities import Desk
+    bank = next((o for o in store.all("orgs") if o.kind == "bank" and not o.outside), None)
+    if bank is None or desk_of(store, bank.id) is not None:
+        return []
+    used = [d.signer for d in store.all("desks")]
+    rng = random.Random(f"desks:{store.seed}:bank")
+    taken = {p.name for p in store.all("people")} | {p.name.split()[0] for p in store.all("people")}
+    firsts = [f for f in names.FIRST_NAMES if f not in taken and f not in {x.split()[0] for x in used}]
+    lasts = [x for x in names.SURNAMES if not any(p.name.endswith(" " + x) for p in store.all("people"))
+             and x not in {y.split()[-1] for y in used}]
+    did = store.new_id("dk", cause)
+    store.add("desks", Desk(did, bank.id, "bank", f"{rng.choice(firsts)} {rng.choice(lasts)}", TITLES["bank"],
+                            store.day), cause)
+    return [did]
 
 
 def card_spending(store: Store, cause: str) -> None:
@@ -421,6 +450,43 @@ def _agency_records(store: Store, d, writer: str) -> list[str]:
     tail = ["Open requests from the correspondent:"] + [f"- {r.id}: {' '.join(r.summary.split()) or r.text}"
                                                        for r in reqs] if reqs else ["Open requests from the correspondent: none."]
     return head + out + tail
+
+
+def loans_of(store: Store, d, writer: str) -> list:
+    """The loans the bank's desk holds for the correspondent's accounts (wave 4, A7)."""
+    accounts = set(_writer_accounts(store, writer))
+    return [o for o in store.where("obligations", payee=d.org) if o.kind == "loan" and o.payer in accounts
+            and o.status in obligations.SCHEDULED + ("finished",)]
+
+
+def _bank_records(store: Store, d, writer: str) -> list[str]:
+    """Each loan of the correspondent's: the weekly payment, the payments in all and their sum, the first and the last,
+    the payments made (those before the books begin, then each paid since), what is overdue, and what is left."""
+    out = []
+    for ob in loans_of(store, d, writer):
+        before = len(range(ob.since, ob.first, ob.every)) if ob.since is not None and ob.since < ob.first else 0
+        start = ob.since if before else ob.first
+        last = obligations.last_instalment(ob)
+        dues = {x.day: x for x in store.where("dues", obligation=ob.id)}
+        made = [x for x in dues.values() if x.status == "paid"]
+        made_cents = before * ob.cents + sum(x.paid for x in dues.values())
+        latest = max([x.day for x in made] or ([ob.first - ob.every] if before else []), default=None)
+        late = sum(x.cents - x.paid for x in dues.values() if x.status in obligations.OWED)
+        left_days = [day for day in obligations.instalment_days(ob, store.day, 10_000)
+                     if not (day in dues and dues[day].status == "paid")]
+        left = late + sum(obligations.left_on(store, ob, day) for day in left_days)
+        n_all = before + (len(range(ob.first, last + 1, ob.every)) if last is not None else 0)
+        whole = (f"{n_all} payments in all ({money(n_all * ob.cents)}), the first on {iso(start)}, the last on "
+                 f"{iso(last)}" if last is not None else f"from {iso(start)}, with no end date")
+        out.append(f"- {ob.memo} ({ob.id}), {name_of_who(store, ob.payer)}: {money(obligations.cents_now(store, ob))} a "
+                   f"week, {whole}.")
+        out.append(f"  Payments made: {before + len(made)} ({money(made_cents)})"
+                   + (f", the latest on {iso(latest)}" if latest is not None else "") + f". Overdue: {money(late)}.")
+        out.append(f"  Payments left: {len(left_days)} ({money(left)})"
+                   + (f", the last on {iso(left_days[-1])}" if left_days else "") + ".")
+    name = store.get("orgs", d.org).name
+    return ([f"Loans of the correspondent's with {name}:"] + out) if out else [
+        f"The correspondent holds no loan with {name}."]
 
 
 def _shop_firm(store: Store, org_id: str):
@@ -702,6 +768,8 @@ def records(store: Store, d, writer: str) -> list[str]:
         return head + _supplier_records(store, d, writer) + tail
     if d.kind == "energy":
         return head + _twice(store, d, writer) + tail
+    if d.kind == "bank":
+        return head + _bank_records(store, d, writer) + tail
     from townsim.town import bills
     if d.kind in bills.KINDS or (d.kind == "trades" and bills.is_biller(store, d.org)):
         return head + bills.records(store, d, writer) + tail
@@ -923,7 +991,8 @@ ACTIONS = {"agency": {"time_to_pay": _time_to_pay, "answer_request": _answer_req
            "supplier": {"grant_discount": _grant_discount},
            "investor": {}, "energy": {"credit_next_bill": _credit_next_bill}, "office": {}, "trades": dict(_BILLER),
            "employer": {}, "water": dict(_BILLER), "county": dict(_BILLER), "phone": dict(_BILLER),
-           "insurer": {"take_cover": _take_cover, **_BILLER}, "dentist": dict(_BILLER), "vet": dict(_BILLER)}
+           "insurer": {"take_cover": _take_cover, **_BILLER}, "dentist": dict(_BILLER), "vet": dict(_BILLER),
+           "bank": {}}
 
 
 def apply(store: Store, d, writer: str, action: Any, cause: str) -> str:
@@ -1071,6 +1140,14 @@ def _send(store: Store, d, to: str, text: str, cause: str, org: str = "") -> str
 
 def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     cause = f"desk:{d.id}:{item.id}"
+    if d.kind == "bank" and not loans_of(store, d, item.sender):      # no account for the writer: a scripted line
+        org = store.get("orgs", d.org).name
+        kind = "letter" if item.id.startswith("msg") else "request"
+        _send(store, d, item.sender, f"Thank you for your {kind} of {date_text(item.day)}. Our records show no loan "
+                                     f"of yours with {org}, so we have nothing to tell you about one.\n\n{d.signer}, "
+                                     f"{org}", cause)
+        store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, item.id, store.day, "", "", "no loan"), cause)
+        return
     key = keys.next(replier.model_for(f"desk-{d.org}"), store.day, f"desk-{d.org}", "desk", item.id)
     sent = messages_for(store, d, item)
     reply = replier.ask(key, sent)
@@ -1280,5 +1357,8 @@ def discount_on(store: Store, shop_org: str, supplier_org: str) -> int:
 # --- what the directory lists ---------------------------------------------------------------------------------
 
 def directory_lines(store: Store) -> list[str]:
-    return [f"{store.get('orgs', d.org).name} · {kind_words(store, d)} outside {store.place} · email"
-            for d in sorted(store.all("desks"), key=lambda x: id_key(x.id))]
+    out = []
+    for d in sorted(store.all("desks"), key=lambda x: id_key(x.id)):
+        o = store.get("orgs", d.org)
+        out.append(f"{o.name} · {kind_words(store, d)} {'outside' if o.outside else 'in'} {store.place} · email")
+    return out

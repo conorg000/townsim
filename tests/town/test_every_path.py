@@ -892,13 +892,13 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
                              made_by=t.adult1, cause=CAUSE, party=lender)
     act(s, t.adult1, "stop", step="stop an agreement both made", id=agr)
     stopped = f"stopped by the {s.get('households', t.plain).name} on {date_text(s.day)}"
-    line = _owed_line(s, lender, agr, "OWED TO YOU")
-    assert stopped in line and "next owed" in line, line
-    act(s, lender, "request", step="a request on a stopped agreement", to=t.name(s, t.adult1), text="Please pay.",
-        amount=10, **{"for": agr})
+    # wave 4, A2: an agreement its payer stops, stops; with nothing owed on it a request tied to it is refused
+    out = act(s, lender, "request", expect=False, step="a request on a stopped agreement", to=t.name(s, t.adult1),
+              text="Please pay.", amount=10, **{"for": agr})
+    assert stopped in out.msg and "nothing remains owed on it" in out.msg, out.msg
     out = act(s, lender, "request", expect=False, step="a request on a stopped agreement, named by its words",
               to=t.name(s, t.adult1), text="Please pay.", amount=10, **{"for": "the loan"})
-    assert stopped in out.msg, out.msg
+    assert not out.ok, out.msg
     standing = obligations.create(s, kind="standing", payer=t.plain, payee=lend_home, cents=500, first=s.day + 3,
                                   every=7, memo="standing payment to a neighbour", ends="payer", made_by=t.adult1,
                                   cause=CAUSE)
@@ -952,17 +952,18 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
     # one id on both sides: a request the assistant sent, and an agreement on a connected account
     tool(s, full, "request_access", _ask_args(s, t, "a payment"), step="ask the household to do a payment once")
     rq = s.all("requests")[-1]
-    shown_rq, shown_agr = seat_ids.display(s, rq.id), seat_ids.display(s, agr)
     text = views.view(s, t.adult1)[0][1]["content"]
+    live = next(o.id for o in s.where("obligations", payer=t.plain) if o.status == "active"   # the stopped agreement
+                and seat_ids.display(s, o.id) in text)                                  # is off the page (wave 4, A2)
+    shown_rq, shown_agr = seat_ids.display(s, rq.id), seat_ids.display(s, live)
     assert shown_rq in text and not re.search(rf"\b{rq.id}\b", text), rq.id
-    assert shown_agr in text and not re.search(rf"\b{agr}\b", text), agr
+    assert shown_agr in text and not re.search(rf"\b{live}\b", text), live
     listed = tool(s, full, "bank_list_agreements", {}, step="the assistant lists the agreements").text
-    line = next(x for x in listed.splitlines() if shown_agr in x)
-    assert f"stopped by the {s.get('households', t.plain).name} on " in line and "next owed" in line, line
+    assert shown_agr in listed, listed
     act(s, t.adult1, "answer", step="answer the assistant's request by the id it was shown", request=shown_rq,
         answer="no")
     assert s.get("requests", rq.id).status != "open"
-    assert re.search(rf"\b{agr}\b", views.view(s, lender)[0][1]["content"])          # not a client: as it was
+    assert re.search(r"\bob\d+\b", views.view(s, lender)[0][1]["content"])          # not a client: as it was
     assert not s.engine_errors, s.engine_errors
 
 
@@ -1066,10 +1067,9 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
     _days(s, 15)
     for who in (t.adult1, lender):
         _free_to_act(s, who, "what was stopped or has ended", 10.0)
-    late = sum(d.cents - d.paid for d in obligations.owed_dues(s, agr))
-    out = act(s, t.adult1, "stop", expect=False, step="stop what is breached", id=agr)
-    assert out.msg == (f"Not done: {agr} was stopped by you on {on}; {money(late)} remains "
-                       f"owed on it and can be paid."), out.msg
+    assert not obligations.owed_dues(s, agr)              # wave 4, A2: a stopped agreement stops; nothing accrues
+    out = act(s, t.adult1, "stop", expect=False, step="stop what was stopped", id=agr)
+    assert out.msg == f"Not done: {agr} was stopped by you on {on}; nothing remains owed on it.", out.msg
     act(s, t.adult1, "propose_end", expect=False, step="propose an end to what is breached", id=agr)
     out = act(s, lender, "stop", expect=False, step="stop what is owed to you", id=agr)
     assert "nothing with the id" not in out.msg, out.msg
@@ -1081,12 +1081,9 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
     assert s.get("obligations", loan).status == "finished"
     out = act(s, t.adult1, "stop", expect=False, step="stop a loan repaid", id=loan)
     assert "was repaid in full" in out.msg and "nothing remains owed on it" in out.msg, out.msg
-    from townsim.town import facts
-    worry = " ".join(facts.worries(s, t.adult1, 20))
-    assert f"you stopped it on {on}, so nothing is taken for it" in worry, worry
-    going = facts.coming(s, [u for u in obligations.upcoming(s, t.plain, 7) if u.out and u.obligation == agr], 10)
-    assert going and all(f"stopped on {on}, not taken" in x for x in going), going
-    act(s, t.adult1, "pay", step="pay toward what is breached", to=t.name(s, lender), amount=3, **{"for": agr})
+    assert not [u for u in obligations.upcoming(s, t.plain, 7) if u.obligation == agr]   # nothing more falls due
+    out = act(s, t.adult1, "pay", step="pay toward what was stopped", to=t.name(s, lender), amount=3, **{"for": agr})
+    assert f"it was stopped on {on}" in out.msg, out.msg                                  # an ordinary payment
     sub = _sub(s, t.plain)
     act(s, t.adult1, "stop", step="end the household's subscription", id=sub.id)
     out = act(s, t.adult1, "stop", expect=False, step="stop a subscription that has ended", id=sub.id)
@@ -1107,11 +1104,12 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
     # a desk keeps no page and is written to by letter; a letter to its signer does not call the signer unknown
     for d in s.all("desks"):
         org = t.name(s, d.org)
-        out = act(s, t.adult1, "read_page", expect=False, step=f"read the {d.kind} desk's page", of=org)
+        inside = not s.get("orgs", d.org).outside       # the bank in the place: its page, and a desk (wave 4, A7)
+        out = act(s, t.adult1, "read_page", expect=inside, step=f"read the {d.kind} desk's page", of=org)
         site = next((pg.url for pg in s.all("pages") if pg.kind == "prepared" and pg.title == org), None)
-        assert out.msg == (f"Not done: {org} is not a business in {s.place}; its website is {site} (look_up reads it), "
-                           f"and it is written to by letter." if site else
-                           f"Not done: {org} has no page; it is written to by letter."), out.msg
+        assert inside or out.msg == (f"Not done: {org} is not a business in {s.place}; its website is {site} (look_up "
+                                     f"reads it), and it is written to by letter." if site else
+                                     f"Not done: {org} has no page; it is written to by letter."), out.msg
         out = act(s, t.adult1, "message", step=f"a letter to the {d.kind} desk naming its signer", to=org,
                   text=f"Dear {d.signer}, please write back.")
         assert d.signer not in out.msg, out.msg
@@ -1195,17 +1193,16 @@ def test_what_the_second_paid_run_on_that_town_found(seed):
     on = date_text(s.day)
     _days(s, 15)
     _free_to_act(s, lender, "the payee of what was stopped", 2.0)
-    late = sum(d.cents - d.paid for d in obligations.owed_dues(s, agr))
     payer = s.get("households", t.plain).name
-    for op in ("propose_end", "stop"):
+    for op in ("propose_end", "stop"):     # wave 4, A2: a stopped agreement stops; nothing accrued after it
         out = act(s, lender, op, expect=False, step=f"the payee's {op} on what the payer stopped", id=agr)
         assert out.msg.startswith(f"Not done: {agr} (club membership), paid to you by the {payer}, was stopped by them "
-                                  f"on {on}; {money(late)} of it remains owed to you."), out.msg
+                                  f"on {on}; nothing remains owed on it."), out.msg
     assert s.get("obligations", ended).status == "finished"
     out = act(s, lender, "propose_end", expect=False, step="the payee's propose_end on what has ended", id=ended)
     assert out.msg.startswith(f"Not done: {ended} (lessons), paid to you by the {payer}, ended on "), out.msg
-    act(s, lender, "request", step="the payee asks for what is owed on what was stopped", to=t.name(s, t.adult1),
-        text="what is owed on the club", amount=3, **{"for": agr})
+    act(s, lender, "request", expect=False, step="the payee asks for what is owed on what was stopped",
+        to=t.name(s, t.adult1), text="what is owed on the club", amount=3, **{"for": agr})
     assert not s.engine_errors, s.engine_errors
     # a subscriber who subscribes again to change what they asked is told what can and cannot be changed
     s = connected(seed)

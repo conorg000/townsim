@@ -1172,15 +1172,16 @@ def _contacts(store: Store) -> list[str]:
         for p in h.members:
             if store.has("people", p):
                 out.append(f"{store.get('people', p).name} · {h.name}{where}")
+    from townsim.town import desks
+    answered = {d.org for d in store.all("desks")}
     for o in store.all("orgs"):
-        if o.outside:
+        if o.outside or o.id in answered:       # one in the place with a desk is listed with the desks (wave 4, A7)
             continue
         who = o.owner or o.contact
         by = f" · {'owner' if o.owner else 'mail to'} {store.get('people', who).name}" if who else ""
         trade = product.firm_line(store) if o.kind == "firm" else None
         what = trade.split(", ", 1)[1].rstrip(".") if trade else "business"
         out.append(f"{o.name} · {what}{by}")
-    from townsim.town import desks
     return out + desks.directory_lines(store)
 
 
