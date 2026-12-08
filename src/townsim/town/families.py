@@ -145,6 +145,14 @@ def input_tokens(messages: list[dict]) -> int:
 BILLED_MARGIN = 1.5
 
 
+def routing(price: Price) -> dict:
+    """What a call tells the router besides its model: no host that charges more than the listed
+    `price` either way may answer it. A model is served by many hosts at many prices (on 8 December 2026
+    one family's ran from $0.02 to $0.60 per million tokens in), and the router may pick a dear one;
+    with this a call is billed at the listed price or less, which is what `worst_case` counts on."""
+    return {"provider": {"max_price": {"prompt": price.input_per_mtok, "completion": price.output_per_mtok}}}
+
+
 def worst_case(family: Family, price: Price, messages: list[dict]) -> float:
     """Dollars one attempt at a call with `messages` costs at most, if the provider keeps to
     `max_tokens`: `input_tokens(messages)` plus 4 per message in, and the family's

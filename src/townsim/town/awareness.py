@@ -86,6 +86,7 @@ MODEL_NAMES = {
     "deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash",
     "minimax/minimax-m3.1-flash": "MiniMax M3.1 Flash",
     "inclusionai/ling-3.1-flash": "Ling 3.1 Flash",
+    "openai/gpt-6-luna": "GPT-6 Luna",
 }
 
 

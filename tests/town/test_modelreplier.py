@@ -54,6 +54,17 @@ def replier(fake, cap=10.0, spent=0.0, cost_fn=None, **kw):
                         sleep_fn=lambda s: None, **kw)
 
 
+def test_every_call_tells_the_router_its_listed_price_and_no_more():
+    fake = Fake()
+    r = replier(fake, cost_fn=lambda resp: 1e-6)
+    r.ask_many([(key(p), MESSAGES) for p in PEOPLE[:4]])
+    assert len(fake.calls) == 4
+    for call in fake.calls:
+        price = PRICES[call["model"].removeprefix("openrouter/")]
+        assert call["extra_body"] == {"provider": {"max_price": {"prompt": price.input_per_mtok,
+                                                                 "completion": price.output_per_mtok}}}
+
+
 def test_routes_each_person_to_their_family():
     fake = Fake()
     r = replier(fake)
@@ -72,8 +83,8 @@ def test_passes_messages_and_params_unchanged():
     replier(fake).ask(key("p02"), messages)
     [call] = fake.calls
     assert call["messages"] is messages and messages == before
-    assert {k: v for k, v in call.items() if k not in ("model", "messages", "timeout")} == FAMILIES["a"].params
-    assert set(call) == {"model", "messages", "timeout", *FAMILIES["a"].params}
+    assert {k: v for k, v in call.items() if k not in ("model", "messages", "timeout", "extra_body")} == FAMILIES["a"].params
+    assert set(call) == {"model", "messages", "timeout", "extra_body", *FAMILIES["a"].params}
 
 
 def test_reply_fields():
@@ -397,7 +408,7 @@ def test_a_key_added_to_params_after_the_check_never_reaches_the_call():
     with pytest.raises(TypeError):
         r.families["a"].params["n"] = 50
     r.ask(key("p02"), MESSAGES)
-    assert set(fake.calls[0]) == {"model", "messages", "timeout", "max_tokens"}
+    assert set(fake.calls[0]) == {"model", "messages", "timeout", "extra_body", "max_tokens"}
 
 
 @pytest.mark.parametrize("raw, kept", [

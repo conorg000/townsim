@@ -14,8 +14,11 @@ hunyuan:
   model: tencent/hy4-flash
   params: {max_tokens: 1200, temperature: 0.8, reasoning_effort: "none"}
   left_out: false
-# ling replaces minimax, whose hidden reasoning said it was in a simulation in about 4% of its replies.
-ling:
-  model: inclusionai/ling-3.1-flash
+# luna stands in the fourth place. minimax held it first (its hidden reasoning said it was in a simulation
+# in about 4% of its replies), then ling (inclusionai/ling-3.1-flash), whose price rose on 2026-12-08 from
+# $0.045 / $0.135 to $0.30 / $0.90, above the ceiling. Probed that day: luna readable 100%, acts carried
+# out 95%; inclusionai/ling-3.0-flash also passed (92%, 75%) and is the next in line.
+luna:
+  model: openai/gpt-6-luna
   params: {max_tokens: 1200, temperature: 0.8, reasoning_effort: "none"}
   left_out: false

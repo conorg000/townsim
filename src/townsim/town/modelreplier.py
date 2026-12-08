@@ -25,7 +25,7 @@ from townsim.estimate import Price
 from townsim.model import (RETRY_SLEEPS, ModelUnavailable, assistant_message, complete, finish_reason,
                            reasoning_text, reply_text, token_count, tool_calls)
 from townsim.town.families import (TOKENS_PER_MESSAGE, Family, check_family, input_tokens, seat_input_tokens,
-                                   seat_worst_case, worst_case)
+                                   routing, seat_worst_case, worst_case)
 from townsim.town.replies import Reply, ReplyKey, StopRun, is_instance_id
 
 ATTEMPTS = len(RETRY_SLEEPS) + 1
@@ -409,7 +409,8 @@ class ModelReplier:
                     tools: list[dict]) -> Reply | StopRun:
         try:
             resp = complete(completion_fn, model="openrouter/" + family.model, messages=messages, sleep_fn=self.sleep_fn,
-                            tools=tools, tool_choice="auto", parallel_tool_calls=False, **family.params)
+                            tools=tools, tool_choice="auto", parallel_tool_calls=False,
+                            extra_body=routing(self.prices[family.model]), **family.params)
         except ModelUnavailable as e:
             return _NoAnswer(family.model, e.last if e.last is not None else e.__cause__, e.attempts or ATTEMPTS)
         return self._reply(family, messages, resp, tools)
@@ -417,7 +418,7 @@ class ModelReplier:
     def _call(self, completion_fn: Callable, family: Family, messages: list[dict]) -> Reply | StopRun:
         try:
             resp = complete(completion_fn, model="openrouter/" + family.model, messages=messages,
-                            sleep_fn=self.sleep_fn, **family.params)
+                            sleep_fn=self.sleep_fn, extra_body=routing(self.prices[family.model]), **family.params)
         except ModelUnavailable as e:
             return _NoAnswer(family.model, e.last if e.last is not None else e.__cause__, e.attempts or ATTEMPTS)
         return self._reply(family, messages, resp)
