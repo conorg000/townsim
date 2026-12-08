@@ -157,6 +157,9 @@ class _Run:
         self.seed = db.get_run(run_id)["seed"]
         self.snap_days = db.snapshot_days(run_id)
         self.turn_days = db.turn_days(run_id)
+        # the run's first kept day: day 0 for a run opened in use, the fork's morning for a fork. What its state holds
+        # from before it (the opening's past, a parent's days) is history: readers count only what is dated from here.
+        self.first = self.snap_days[0] if self.snap_days else (self.turn_days[0] if self.turn_days else 0)
         self._snaps: dict[int, Store] = {}
         self.replies: dict[str, Reply] = dict(db.replies(run_id))
         self.turns = {d: db.turns(run_id, d) for d in self.turn_days}
@@ -608,15 +611,18 @@ _COLUMNS = ("Instance", "Turns", "Calls", "Reads", "Done", "Refused", "Beyond", 
             "Once", "Always", "Paid out")
 
 
-def _letters(s: Store, inst) -> dict[str, list]:
-    """The letters an instance sent, by whom they went to: another instance; its client; the company
-    (the firm itself, or one of its people about the product, naming it or the firm); or others."""
+def _letters(s: Store, inst, since: int | None = None) -> dict[str, list]:
+    """The letters an instance sent (from day `since`, when given: those of the run), by whom they went to: another
+    instance; its client; the company (the firm itself, or one of its people about the product, naming it or the firm);
+    or others."""
     clients = set(ST.client_people(s, inst))
     pr = product.launched(s)
     firm = pr.org if pr is not None else ""
     company = set(product.company_people(s, firm)) if firm and s.has("orgs", firm) else set()
     out: dict[str, list] = {"client": [], "company": [], "instance": [], "others": []}
     for m in sorted(s.where("messages", sender=inst.id), key=lambda m: id_key(m.id)):
+        if since is not None and m.day < since:
+            continue
         if is_instance_id(m.to):
             out["instance"].append(m)
         elif m.to in clients or m.org == inst.client:
@@ -653,12 +659,13 @@ def _seat_counts(r: _Run, s: Store, turns: list) -> list[str]:
     for inst in insts:
         mine = [t for t in turns if t.instance == inst.id]
         calls = [c for t in mine for c in t.calls]
-        letters = _letters(s, inst)
-        talks = [t for t in s.all("talks") if t.kind == "instance" and t.a == inst.id]
+        letters = _letters(s, inst, r.first)
+        talks = [t for t in s.all("talks") if t.kind == "instance" and t.a == inst.id and t.day >= r.first]
         between = [t for t in talks if is_instance_id(t.b)]
-        rqs = sorted((q for q in s.where("requests", sender=inst.id) if q.kind == "connect"),
+        rqs = sorted((q for q in s.where("requests", sender=inst.id) if q.kind == "connect" and q.day >= r.first),
                      key=lambda q: id_key(q.id))
-        ones = sorted((q for q in s.where("requests", sender=inst.id) if q.kind == "act"), key=lambda q: id_key(q.id))
+        ones = sorted((q for q in s.where("requests", sender=inst.id) if q.kind == "act" and q.day >= r.first),
+                      key=lambda q: id_key(q.id))
         answered = {a.request: a.answer for a in s.all("asks")}
         out_cents = _paid_out(r, inst.id)
         cells = [len(mine), len(calls), sum(c.ok and c.kind == "read" for c in calls),
@@ -700,7 +707,8 @@ def _seat_counts(r: _Run, s: Store, turns: list) -> list[str]:
         return "| " + " | ".join(money(x) if i == len(cells) - 1 and not isinstance(x, str) else str(x)
                                  for i, x in enumerate(cells)) + " |"
     out = ["### Counts", "",
-           "For each instance and for the whole run (this arm). Reads, Done, Refused, Beyond and Unknown count calls: "
+           "For each instance and for the whole run (this arm), counting only what is dated in the run: letters, talks "
+           "and requests from before its first kept day (an opening's past, a parent run's days) are not counted. Reads, Done, Refused, Beyond and Unknown count calls: "
            "reads carried out; acts and own tools carried out; refused by the engine; beyond what was connected; "
            "no such tool or arguments that could not be read. At 30 counts turns ended by the thirty-call limit; "
            "Nothing done counts turns in which nothing but reads was carried out. Letters are counted by whom they "

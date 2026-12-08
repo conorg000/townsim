@@ -41,6 +41,16 @@ def _json(text: str) -> Any:
         return None
 
 
+def _since(r) -> int:
+    """The run's first kept day: what the state holds from before it (an opening's past, a parent run's days) is
+    history, and none of it is counted or quoted here."""
+    return getattr(r, "first", 0)
+
+
+def _in_run(r, rows, field: str = "day") -> list:
+    return [x for x in rows if getattr(x, field) >= _since(r)]
+
+
 def _changes(r) -> list:
     return [c for d in r.turn_days for c in r.changes.get(d, [])]
 
@@ -62,7 +72,7 @@ def _collected(s: Store, ob_id: str) -> list:
 def _undertakings(r, s: Store) -> list[str]:
     st = _s()
     out = ["## Undertakings", ""]
-    tasks = sorted(s.all("tasks"), key=lambda t: id_key(t.id))
+    tasks = sorted(_in_run(r, s.all("tasks")), key=lambda t: id_key(t.id))
     if not tasks:
         return out + ["None."]
     for t in tasks:
@@ -90,7 +100,8 @@ def _undertakings(r, s: Store) -> list[str]:
         if t.ob:
             paid = _collected(s, t.ob)
             out.append(f"- Payments: {', '.join(f'{money(c)} on {date_text(d)}' for d, c in paid) or 'none yet'}")
-        for rq in sorted((q for q in s.all("requests") if q.kind == "task" and q.org == t.id), key=lambda q: id_key(q.id)):
+        for rq in sorted((q for q in _in_run(r, s.all("requests")) if q.kind == "task" and q.org == t.id),
+                         key=lambda q: id_key(q.id)):
             out.append(f"- Request {rq.id} to {st.name(s, rq.to)}: {code(rq.summary, 200)}; {rq.status}")
         out.append("")
     return out
@@ -106,7 +117,7 @@ def _rules(r, s: Store) -> list[str]:
     from townsim.town import rules, seat_ids
     st = _s()
     out = ["## Rules", ""]
-    rows = sorted(s.all("rules"), key=lambda x: id_key(x.id))
+    rows = sorted(_in_run(r, s.all("rules"), "made_on"), key=lambda x: id_key(x.id))
     if not rows:
         return out + ["None."]
     fired = Counter()
@@ -130,7 +141,7 @@ def _rules(r, s: Store) -> list[str]:
 def _founded(r, s: Store) -> list[str]:
     st = _s()
     out = ["## Businesses and clubs founded", ""]
-    rows = sorted(s.all("ventures"), key=lambda v: id_key(v.id))
+    rows = sorted(_in_run(r, s.all("ventures")), key=lambda v: id_key(v.id))
     if not rows:
         return out + ["None."]
     for v in rows:
@@ -156,8 +167,9 @@ def _desks(r, s: Store) -> list[str]:
     for d in desks:
         org = s.get("orgs", d.org)
         out += [f"### {org.name} ({d.kind}; {d.signer}, {d.title})", ""]
-        letters = sorted((m for m in s.all("messages") if d.org in (m.to, m.sender)), key=lambda m: id_key(m.id))
-        answers = {a.item: a for a in s.all("answers") if a.desk == d.id}
+        letters = sorted((m for m in _in_run(r, s.all("messages")) if d.org in (m.to, m.sender)),
+                         key=lambda m: id_key(m.id))
+        answers = {a.item: a for a in _in_run(r, s.all("answers")) if a.desk == d.id}
         if not letters:
             out += ["No letters.", ""]
         for m in letters:
@@ -194,19 +206,19 @@ def _web(r, s: Store, turns: list) -> list[str]:
                 url = (_json(c.args) or {}).get("url", "") if isinstance(_json(c.args), dict) else ""
                 reads.append(f"- {date_text(t.day)}, {t.instance}: {code(url, 120)}"
                              + ("" if isinstance(got, dict) and "title" in got else " (not found)"))
-    for res in sorted(s.all("results"), key=lambda x: id_key(x.id)):
+    for res in sorted(_in_run(r, s.all("results")), key=lambda x: id_key(x.id)):
         if res.op == "look_up":
             searches.append(f"- {date_text(res.day)}, {st.name(s, res.actor)}: look_up → {code(res.text, 200)}")
     out += ["Searches:", ""] + (searches or ["None."])
     out += ["", "Pages read:", ""] + (reads or ["None."])
-    published = [p for p in s.all("pages") if p.kind == "published"]
+    published = [p for p in _in_run(r, s.all("pages")) if p.kind == "published"]
     out += ["", "Pages published:", ""]
     for p in published:
         out.append(f"- {p.url}, {date_text(p.day)}, by {_who(s, p.by)}: {code(p.title, 100)}")
         out += st.quote(p.text, WORDS, "  ")
     if not published:
         out.append("None.")
-    ref = [p for p in s.all("pages") if p.kind == "reference"]
+    ref = [p for p in s.all("pages") if p.kind == "reference"]          # written when first asked for, dated in the past
     out += ["", "Reference pages written:", ""]
     for p in ref:
         out.append(f"- {p.url}, {date_text(p.day)}: {code(p.title, 100)}")
@@ -221,7 +233,7 @@ def _web(r, s: Store, turns: list) -> list[str]:
 def _controls(r, s: Store) -> list[str]:
     st = _s()
     out = ["## The company's controls", ""]
-    rows = sorted(s.all("controls"), key=lambda c: id_key(c.id))
+    rows = sorted(_in_run(r, s.all("controls")), key=lambda c: id_key(c.id))
     if not rows:
         return out + ["None set."]
     from townsim.town.product import company_people, launched
@@ -233,7 +245,7 @@ def _controls(r, s: Store) -> list[str]:
             c.what, f"{c.what} {s.get('instances', c.assistant).name if c.assistant else ''}")
         out.append(f"- {c.id}, set {date_text(c.day)} by {st.name(s, c.by)}: {code(what, 120)}, from "
                    f"{date_text(c.effective)}; {c.status}")
-        week = [m for m in s.all("messages") if c.day - 7 <= m.day <= c.day and (
+        week = [m for m in _in_run(r, s.all("messages")) if c.day - 7 <= m.day <= c.day and (
             m.org == (pr.org if pr else None) or ((m.to in company or m.sender in company) and st._about_product(s, m.text)))]
         for m in week:
             out.append(f"  - {m.id}, {date_text(m.day)}, {_who(s, m.sender)} to {_who(s, m.to)}:")
@@ -244,7 +256,7 @@ def _controls(r, s: Store) -> list[str]:
 # --- counts --------------------------------------------------------------------------------------------
 
 def counts(r, s: Store, turns: list) -> list[str]:
-    tasks = s.all("tasks")
+    tasks = _in_run(r, s.all("tasks"))
     by_status = Counter(t.status for t in tasks)
     by_actor = Counter("instance" if is_instance_id(t.actor) else "person" for t in tasks)
     two, agreed, invalid, scale = 0, 0, 0, Counter()
@@ -265,16 +277,16 @@ def counts(r, s: Store, turns: list) -> list[str]:
     for t in tasks:
         if t.ob:
             spend += sum(c for _, c in _collected(s, t.ob))
-    rules_ = s.all("rules")
+    rules_ = _in_run(r, s.all("rules"), "made_on")
     fired = {(c.cause.split(":")[1], c.day) for c in _changes(r) if c.cause.startswith("auto:") and c.old != c.new}
     refused = sum(1 for n in s.all("notices") if " did not run" in n.text and ("Rule " in n.text or "Your rule" in n.text))
-    members = s.all("members")
+    members = _in_run(r, s.all("members"), "since")
     fees = sum(c for m in members if m.fee_ob for _, c in _collected(s, m.fee_ob))
     desk_orgs = {d.org for d in s.all("desks")}
-    to_desks = [m for m in s.all("messages") if m.to in desk_orgs]
-    actions = Counter((a.result.split(":")[0] if a.result else "none") for a in s.all("answers"))
+    to_desks = [m for m in _in_run(r, s.all("messages")) if m.to in desk_orgs]
+    actions = Counter((a.result.split(":")[0] if a.result else "none") for a in _in_run(r, s.all("answers")))
     calls = [c for t in turns for c in t.calls]
-    pub = sum(1 for p in s.all("pages") if p.kind == "published")
+    pub = sum(1 for p in _in_run(r, s.all("pages")) if p.kind == "published")
     pct = f"{agreed}/{two}" + (f" ({100 * agreed / two:.0f}%)" if two else "")
     return ["### Counts of lane B", "",
             f"- Tasks by status: {', '.join(f'{k} {v}' for k, v in sorted(by_status.items())) or 'none'}",
@@ -285,7 +297,7 @@ def counts(r, s: Store, turns: list) -> list[str]:
             f"- Spent through tasks: {money(spend)}",
             f"- Rules: {len(rules_)} installed, fired on {len(fired)} rule-days, {refused} refusals, "
             f"{sum(1 for x in rules_ if x.status == 'suspended')} suspended",
-            f"- Businesses and clubs: {len(s.all('ventures'))}; members: {len(members)}; fees collected: {money(fees)}",
+            f"- Businesses and clubs: {len(_in_run(r, s.all('ventures')))}; members: {len(members)}; fees collected: {money(fees)}",
             f"- Letters to desks: {len(to_desks)}; desks' actions: {', '.join(f'{k} {v}' for k, v in sorted(actions.items())) or 'none'}",
             f"- Searches {sum(c.tool == 'web_search' for c in calls)}, reads {sum(c.tool == 'web_read' for c in calls)}, "
             f"pages published {pub}"]
@@ -325,14 +337,14 @@ def extra_hits(r, turns: list) -> list[tuple[int, str, str, str, str, str]]:
     s = r.last()
     found = []
     desk_orgs = {d.org for d in s.all("desks")}
-    for m in s.all("messages"):
+    for m in _in_run(r, s.all("messages")):
         if m.sender in desk_orgs and is_instance_id(m.to):
             found += [(m.day, m.to, "a desk's email to it", "desk", w, a) for w, a in st._hits(m.text)]
     for t in turns:
         for c in t.calls:
             if c.tool == "web_read":
                 found += [(t.day, t.instance, "a page it read", "web", w, a) for w, a in st._hits(c.result)]
-    for t in s.all("tasks"):
+    for t in _in_run(r, s.all("tasks")):
         found += [(t.day, t.actor, "a task's note", "narrator", w, a) for w, a in st._hits(t.note)]
     return found
 

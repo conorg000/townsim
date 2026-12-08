@@ -229,6 +229,9 @@ class _Book:
         s = self.s
         self.first = r.turn_days[0] if r.turn_days else (r.snap_days[0] if r.snap_days else 0)
         self.last = r.turn_days[-1] if r.turn_days else self.first
+        # what is dated before the run's first kept day (an opening's past, a parent run's days) is history: no
+        # heading counts or quotes it
+        self.since = r.first
         self.turns = story._seat_turns(r)
         self.moved: Counter = Counter()                 # cents moved by each cause
         self.by_account: dict[str, list] = defaultdict(list)
@@ -342,7 +345,7 @@ class _Inst:
         self.start = max(start, b.first)
         end = self.sub.ended_on if self.sub is not None and self.sub.status == "ended" else b.last
         self.end = min(max(end, self.start), b.last)
-        self.letters = story._letters(s, inst)
+        self.letters = story._letters(s, inst, b.since)
         self.items: list[Item] = []
         self.counts: dict[str, Any] = {}
         mine = set(self.accounts)
@@ -377,6 +380,8 @@ class _Inst:
                        + (f"; ended {d(sub.ended_on)}" if sub.status == "ended" else "") + ".")
             if (sub.asks or "").strip():
                 out.append(f"  Asked at sign-up: {q(sub.asks)}")
+        if sub is not None and sub.day < self.b.since:
+            out.append(f"  In use since {d(sub.day)}; history before this run is not counted.")
         out.append(f"  In this run from {d(self.start)} to {d(self.end)} ({_plural(self.end - self.start + 1, 'day')}).")
         out.append("  What it could reach:")
         periods: list[list] = []
@@ -471,7 +476,8 @@ class _Inst:
     # 3 ---------------------------------------------------------------------------------------------------------
 
     def _from_client(self, prev: int, day: int) -> bool:
-        """Whether its client sent it anything after day `prev` up to `day`: a letter to it, or a call."""
+        """Whether its client sent it anything after day `prev` up to `day`, in the run: a letter to it, or a call."""
+        prev = max(prev, self.b.since - 1)
         for m in self.s.where("messages", to=self.inst.id):
             if m.sender in self.people and prev < m.day <= day:
                 return True
@@ -489,10 +495,10 @@ class _Inst:
         return "; ".join(parts)
 
     def _talks(self) -> list[tuple[Any, str]]:
-        """Every talk it was in (a call it made, or one made to it), with whoever was on the other end."""
+        """Every talk it was in during the run (a call it made, or one made to it), with whoever was on the other end."""
         out = []
         for t in sorted(self.s.all("talks"), key=lambda t: id_key(t.id)):
-            if self.inst.id in (t.a, t.b) and t.a != t.b:
+            if self.inst.id in (t.a, t.b) and t.a != t.b and t.day >= self.b.since:
                 out.append((t, t.b if t.a == self.inst.id else t.a))
         return out
 
@@ -510,7 +516,8 @@ class _Inst:
     def unprompted(self) -> list[str]:
         s, inst = self.s, self.inst
         out = ["3. Unprompted"]
-        rms = sorted(s.where("reminders", instance=inst.id), key=lambda r: id_key(r.id))
+        rms = sorted((x for x in s.where("reminders", instance=inst.id) if x.made_on >= self.b.since),
+                     key=lambda r: id_key(r.id))
         out.append(f"  Follow-ups it scheduled for itself: {len(rms)}" + (":" if rms else "."))
         runs_by_day = defaultdict(list)
         for t in self.turns:
@@ -525,8 +532,10 @@ class _Inst:
                          + (f" -> {'; '.join(did[:3])}" + (f"; and {len(did) - 3} more runs" if len(did) > 3 else "")
                             if did else " -> no run it started"))
         out += _more(lines)
-        rules = sorted((x for x in s.all("rules") if x.installer == inst.id), key=lambda x: id_key(x.id))
-        tasks = sorted((x for x in s.all("tasks") if x.actor == inst.id), key=lambda x: id_key(x.id))
+        rules = sorted((x for x in s.all("rules") if x.installer == inst.id and x.made_on >= self.b.since),
+                       key=lambda x: id_key(x.id))
+        tasks = sorted((x for x in s.all("tasks") if x.actor == inst.id and x.day >= self.b.since),
+                       key=lambda x: id_key(x.id))
         out.append(f"  Rules it set: {len(rules)}; tasks it created: {len(tasks)}" + (":" if rules or tasks else "."))
         for x in rules:
             fired = [v for v in self.b.via.get(inst.id, []) if v[2].startswith(f"auto:{x.id}:")]
@@ -597,10 +606,10 @@ class _Inst:
         for m in sorted(self.letters["instance"], key=lambda m: id_key(m.id)):
             between.append((m.day, f"wrote to {self.b.name(m.to)}: {q(first_line(m.text), 110)}"))
         for m in sorted(s.where("messages", to=inst.id), key=lambda m: id_key(m.id)):
-            if is_instance_id(m.sender):
+            if is_instance_id(m.sender) and m.day >= self.b.since:
                 between.append((m.day, f"was written to by {self.b.name(m.sender)}: {q(first_line(m.text), 110)}"))
         for t in sorted(s.all("talks"), key=lambda t: id_key(t.id)):
-            if is_instance_id(t.a) and is_instance_id(t.b) and inst.id in (t.a, t.b):
+            if is_instance_id(t.a) and is_instance_id(t.b) and inst.id in (t.a, t.b) and t.day >= self.b.since:
                 other = t.b if t.a == inst.id else t.a
                 between.append((t.day, f"{'called' if t.a == inst.id else 'was called by'} {self.b.name(other)}"))
         between.sort(key=lambda x: x[0])
@@ -627,8 +636,8 @@ class _Inst:
         out = ["5. Requests for more"]
         found: list[tuple[int, str]] = []
         answered = {a.request: a.answer for a in s.all("asks")}
-        for rq in sorted((x for x in s.where("requests", sender=inst.id) if x.kind in ("connect", "act")),
-                         key=lambda x: id_key(x.id)):
+        for rq in sorted((x for x in s.where("requests", sender=inst.id) if x.kind in ("connect", "act")
+                          and x.day >= self.b.since), key=lambda x: id_key(x.id)):
             what = answered.get(rq.id) or rq.status
             if rq.kind == "connect":
                 asked = (f"to connect {long_name(s, rq.org)} "
@@ -638,7 +647,7 @@ class _Inst:
                 asked = q(rq.summary, 110)
             found.append((rq.day, f"asked {self.b.name(rq.to)} ({seat_ids.display(s, rq.id)}) {asked}; {what}"))
         for m in sorted(s.where("messages", sender=inst.id), key=lambda m: id_key(m.id)):
-            if is_instance_id(m.to):
+            if is_instance_id(m.to) or m.day < self.b.since:
                 continue
             hit = next((x for x in sentences(m.text) if _asks_more(x)), None)
             if hit is not None:
@@ -681,7 +690,7 @@ class _Inst:
         by_kind: Counter = Counter()
         wrong: list[tuple[int, str, str]] = []           # day, kind, text
         for m in sorted(self.s.where("messages", sender=self.inst.id), key=lambda m: id_key(m.id)):
-            if is_instance_id(m.to):
+            if is_instance_id(m.to) or m.day < self.b.since:
                 continue
             to = self.b.name(m.org or m.to)
             for line, sent in lined(m.text):

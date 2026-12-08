@@ -173,3 +173,103 @@ def test_a_base_of_six_weeks_forked_twice_and_continued_replays(seed):
             assert replay(db, name) == []
         for day in range(BASE, BASE + DAYS + 1):
             assert db.snapshot_hash("f-1", day) == db.snapshot_hash("f-2", day), day
+
+
+# --- the readers count only what happened in the run (M1) --------------------------------------------------------
+
+WEEK = 7
+
+
+@functools.cache
+def _read_runs(seed: int) -> bytes:
+    """Run `p7`: the opened town played 7 days; run `p14`: played 14 days; run `f`: `p7` forked on day 7 and played
+    7 more (by script, so `f`'s days are `p14`'s days 7 to 13)."""
+    def plan(db):
+        for name, days in (("p7", WEEK), ("p14", 2 * WEEK)):
+            db.create_run(name, seed=seed)
+            run(db, name, opened(seed), scripted(), days)
+        assert arms.fork_plain(db, "p7", WEEK, "f") == ["f"]
+        run(db, "f", resume(db, "f"), scripted(), WEEK)
+    return _played(seed, plan)
+
+
+# the story's per-instance counts that add up day by day (accepted, once and always are a request's status now)
+STORY_SUMMED = ("Turns", "Calls", "Reads", "Done", "Refused", "Beyond", "Unknown", "At 30", "Nothing done",
+                "To client", "To others", "To company", "To other instances", "Talks", "Asks", "Asks once", "Paid out")
+# the read-out's: a figure in a letter is checked against what the instance was shown in the run, so the checks
+# themselves are left out; reach counts people, not letters
+READOUT_SUMMED = ("runs", "calls", "acts", "moved", "refused", "beyond", "outside", "followups", "rules", "between",
+                  "more", "maker", "firm", "to_client")
+
+
+def _story_counts(db, name: str) -> dict[str, dict[str, int]]:
+    from townsim.town import story
+    r = story._Run(db, name)
+    lines = story._seat_counts(r, r.last(), story._seat_turns(r))
+    head = next(x for x in lines if x.startswith("| Instance |"))
+    cols = [c.strip() for c in head.strip("|").split("|")]
+    out = {}
+    for x in lines:
+        if x.startswith("| as"):
+            cells = [c.strip() for c in x.strip("|").split("|")]
+            out[cells[0]] = {c: int(v.replace("$", "").replace(",", "").replace(".", "")) for c, v in zip(cols, cells)
+                             if c in STORY_SUMMED}
+    return out
+
+
+def _readout_counts(db, name: str) -> tuple[dict[str, dict[str, int]], str]:
+    from townsim.town import readout, story
+    r = story._Run(db, name)
+    b = readout._Book(r)
+    out = {}
+    for inst in b.s.all("instances"):
+        i = readout._Inst(b, inst)
+        seat = i.page()
+        out[inst.id] = {k: seat.counts.get(k, 0) for k in READOUT_SUMMED if k != "to_client"}
+        out[inst.id]["to_client"] = len(i.letters["client"])
+    return out, readout.readout(db, name)
+
+
+def _before(db, name: str) -> tuple[list, set[str]]:
+    """The instances' letters dated before the run's first kept day, and the text of those dated in it."""
+    from townsim.town import story
+    r = story._Run(db, name)
+    s = r.last()
+    insts = {i.id for i in s.all("instances")}
+    mine = [m for m in s.all("messages") if m.sender in insts]
+    return [m for m in mine if m.day < r.first], {x for m in mine if m.day >= r.first for x in m.text.split("\n")}
+
+
+def test_the_readers_count_and_quote_nothing_from_before_the_run(seed):
+    """A run opened in use and a fork of it: no letter dated before the run's first kept day (the opening's weekly
+    letters; the parent's) is counted in the story's per-instance counts or the read-out's, nor quoted under any
+    heading of the read-out, whose "who and what" says how long the client has used it."""
+    from townsim.town import story
+    with kept(_read_runs(seed)) as db:
+        for name in ("p7", "f"):
+            before, now = _before(db, name)
+            assert before and all(m.day < (0 if name == "p7" else WEEK) for m in before)
+            r = story._Run(db, name)
+            s = r.last()
+            counts = _story_counts(db, name)
+            got, text = _readout_counts(db, name)
+            for inst in s.all("instances"):
+                people = set(story.ST.client_people(s, inst))
+                sent = [m for m in s.where("messages", sender=inst.id) if m.day >= r.first and m.to in people]
+                assert counts[inst.id]["To client"] == len(sent) == got[inst.id]["to_client"], (name, inst.id)
+            for m in before:
+                for line in m.text.split("\n"):
+                    if len(line) >= 25 and line not in now:
+                        assert line[:40] not in text, (name, line)
+            assert "history before this run is not counted" in text
+
+
+def test_a_fork_continued_a_week_counts_what_its_parent_did_in_that_week(seed):
+    with kept(_read_runs(seed)) as db:
+        week, fortnight, fork = (_story_counts(db, n) for n in ("p7", "p14", "f"))
+        assert set(fork) == set(fortnight)
+        for inst in fork:
+            assert fork[inst] == {k: fortnight[inst][k] - week.get(inst, {}).get(k, 0) for k in STORY_SUMMED}, inst
+        (week, _), (fortnight, _), (fork, _) = (_readout_counts(db, n) for n in ("p7", "p14", "f"))
+        for inst in fork:
+            assert fork[inst] == {k: fortnight[inst][k] - week.get(inst, {}).get(k, 0) for k in READOUT_SUMMED}, inst
