@@ -215,6 +215,9 @@ def test_a4_a_fee_paid_by_hand_is_a_fee_received_on_every_page_that_counts_them(
     assert product.fees_received(s, pr, 0) == 2400
     assert f"fees received $24.00 ($24.00 on {date_text(0)})" in product.client_line(s, pr, sub)
     assert f"{money(before + 2400)} in all" in in_use.client_records(s)
+    from townsim.town import clock
+    with clock.with_years():                        # the assistant's pages write years: the same day, not the due's
+        assert firm_money.fee_receipts(s, sub) == [(0, 2400)]
 
 
 # --- A5: a biller's desk keeps to its records and does what it says -------------------------------------------------

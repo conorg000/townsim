@@ -8,6 +8,8 @@ the firm received in its fees less what it refunded, kept with a memo that reads
 
 from __future__ import annotations
 
+import re
+
 from typing import Any
 
 from townsim.town.obligations import money
@@ -64,7 +66,7 @@ def fee_receipts(store: Store, sub) -> list[tuple[int, int]]:
     accepted, a payment naming it), on the day of the payment whose memo says it was counted toward that due (the
     due's own day when none does). Every page that counts the firm's fees counts these, so they agree."""
     from townsim.town import plans
-    from townsim.town.clock import date_text
+    from townsim.town.clock import _bare as date_bare, date_year     # the memo's date, with its year or without
     out = [(f.day, f.cents) for f in store.all("pastfees") if f.subscription == sub.id]
     obs = [store.get("obligations", o) for o in plans.fee_obligations(store, sub)]
     if not obs:
@@ -87,8 +89,9 @@ def fee_receipts(store: Store, sub) -> list[tuple[int, int]]:
             out += [(t.t, t.cents) for t in took]
             left = due.paid - sum(t.cents for t in took)
             if left > 0:
-                part = f"{ob.memo} due {date_text(due.day)}"
-                days = [t.t for t in by_hand if t.src == ob.payer and part in t.memo]
+                part = re.compile(rf"{re.escape(ob.memo)} due {re.escape(date_bare(due.day))}"
+                                  rf"(?: {re.escape(date_year(due.day).split()[-1])})?(?![\w ]*\d)")
+                days = [t.t for t in by_hand if t.src == ob.payer and part.search(t.memo)]
                 out.append((min(days) if days else due.day, left))
     return sorted(out)
 

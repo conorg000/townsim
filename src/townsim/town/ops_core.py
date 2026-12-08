@@ -1007,8 +1007,8 @@ def _more_than_owed(store: Store, ob, cents: int) -> str | None:
         ([f"{money(obligations.left_on(store, ob, nxt))} due {date_text(nxt)}"]
          if nxt is not None and (ob.last is None or nxt <= ob.last) else [])
     what = f"{memo_shown(ob.memo)} ({ob.id})"
-    head = (f"{money(owed)} is owed on {what} now ({'; '.join(parts)})" if owed else
-            f"nothing is owed on {what} now")
+    head = (f"what is owed or next due on {what} is {money(owed)} ({'; '.join(parts)})" if owed else
+            f"nothing is owed or due on {what}")
     return (f"{head}; a request tied to it can ask for at most that. To ask for money that is not toward it, send the "
             f"request without naming it.")
 
