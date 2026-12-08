@@ -322,20 +322,20 @@ def test_cancelling_everyday_spending_is_refused_as_card_spending_with_no_one_to
     assert not [d for d in s.all("desks") if d.kind == "spending"]
 
 
-def test_a_person_sets_next_weeks_everyday_spending_within_75_to_110_percent_of_the_drawn_level():
+def test_a_person_sets_next_weeks_everyday_spending_within_90_to_110_percent_of_the_drawn_level():   # wave 3, S9
     s = opened(3)
     inst = _household_inst(s)
     home = s.get("households", inst.client)
     adult = next(p for p in home.members if s.get("people", p).age >= 18)
     ob = _everyday(s, home.id)
     base = next(x for x in s.all("spending") if x.household == home.id).base_cents
-    assert standards.SPENDING_BAND == (0.75, 1.10)
+    assert standards.SPENDING_BAND == (0.90, 1.10)
     from townsim.town import acts
     assert any('"op": "set_everyday_spending"' in f for f in acts.forms(s, adult))
 
     def setting(dollars, who=adult):
         return apply_act(s, Act(who, who, "set_everyday_spending", {"weekly": dollars}), 0)
-    low, high = round(base * 0.75), round(base * 1.10)
+    low, high = round(base * 0.90), round(base * 1.10)
     assert not setting((low - 100) / 100).ok
     assert not setting((high + 100) / 100).ok
     now = obligations.cents_now(s, ob)

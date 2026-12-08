@@ -262,11 +262,14 @@ def test_card_spending_is_lowered_by_the_weekly_equivalent_of_the_regular_bills(
     before = {h.id: obligations.cents_now(plain, next(o for o in plain.where("obligations", payer=h.id)
                                                       if o.cannot_stop == "living" and o.status == "active"))
               for h in plain.all("households")}
+    energy = {h.id: next(o.cents for o in plain.where("obligations", payer=h.id) if o.cannot_stop == "energy")
+              for h in plain.all("households")}
     s = _lane(3)
     for h in s.all("households"):
         yearly = bills.yearly_regular(s, h.id)
         ob = desks.everyday(s, h.id)
-        assert ob.cents == before[h.id] - round(yearly / 52), h.id
+        moved = max(0, energy[h.id] - 7000)                 # energy over $70 a week is everyday spending (wave 3, S9)
+        assert ob.cents == before[h.id] + moved - round(yearly / 52), h.id
         assert desks._level(s, h.id).base_cents == ob.cents
 
 

@@ -280,7 +280,8 @@ def test_a_delivery_that_falls_short_is_told_and_the_figures_show_ordered_agains
         s.advance_day()
     loop.routine(s)
     told = [n.text for n in s.all("notices") if n.to == "p3" and "delivered 89 of the 900 baskets" in n.text]
-    assert told and told[0].endswith(f"ordered for {__import__('townsim.town.controls', fromlist=['x']).short_day(s.day)}.")
+    assert told and told[0].endswith(f"ordered for {__import__('townsim.town.controls', fromlist=['x']).short_day(s.day)}"
+                                     ": the supplier had no more to send this week.")     # its reason (wave 3, S7)
     assert any("delivered 89 of the 900" in n.text for n in s.all("notices") if n.to == "as1")   # ordering connected
     assert "Last delivery, " in facts.business(s, "p3") and ": 89 of 900 baskets ordered" in facts.business(s, "p3")
 

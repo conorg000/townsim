@@ -85,7 +85,9 @@ ROLES = {
                  "basket. It gives trade discounts to shops, and to buying groups of shops, on their average weekly "
                  "volume with it over the last four weeks; the most a volume allows is in your records, and a discount "
                  "is never more than that. It decides each request for a discount itself. It answers questions about "
-                 "orders, deliveries and prices. It does not change its list price in reply to email or give credit.",
+                 "orders, deliveries and prices, from the deliveries in your records. Orders carry no reference "
+                 "number: an order is known by the shop and the Monday it is delivered. It does not change its list "
+                 "price in reply to email or give credit.",
                  '{"action": "grant_discount", "to": "<a shop or buying group named in your records>", '
                  '"percent": <0 up to the most your records allow>}'),
     "energy": ("an energy supplier",
@@ -219,8 +221,31 @@ def card_spending(store: Store, cause: str) -> None:
                    and o.status in obligations.SCHEDULED), None)
         if ob is None:
             continue
+        moved = _ordinary_energy(store, h.id, cause)
+        if moved:
+            _set_cents(store, ob, ob.cents + moved, cause)
         store.set("obligations", ob.id, cause, payee=obligations.CARD, memo=obligations.EVERYDAY)
         store.add("spending", SpendingLevel(store.new_id("sl", cause), h.id, obligations.cents_now(store, ob)), cause)
+
+
+def _ordinary_energy(store: Store, household: str, cause: str) -> int:
+    """Wave 3, S9: a household's weekly energy bill brought to at most `standards.ENERGY_MOST_CENTS`; what it was
+    drawn above that is returned, to be everyday spending, so that what goes out is as drawn."""
+    ob = next((o for o in store.where("obligations", payer=household) if o.cannot_stop == "energy"
+               and o.status in obligations.SCHEDULED), None)
+    if ob is None or ob.cents <= standards.ENERGY_MOST_CENTS:
+        return 0
+    moved = ob.cents - standards.ENERGY_MOST_CENTS
+    _set_cents(store, ob, standards.ENERGY_MOST_CENTS, cause)
+    return moved
+
+
+def _set_cents(store: Store, ob, cents: int, cause: str) -> None:
+    """`ob` for `cents` from today: its amount, and each due of it opened from today and not yet paid toward."""
+    store.set("obligations", ob.id, cause, cents=cents)
+    for d in store.where("dues", obligation=ob.id):
+        if d.day >= store.day and d.status == "due" and not d.paid:
+            store.set("dues", d.id, cause, cents=cents)
 
 
 def desk_of(store: Store, org_id: str):
@@ -287,19 +312,29 @@ def _shop_firm(store: Store, org_id: str):
     return rows[0] if rows else None
 
 
-def volume(store: Store, shop_org: str, supplier_org: str) -> float:
-    """A shop's average weekly baskets delivered by the supplier over the last four weeks."""
+def deliveries(store: Store, shop_org: str, supplier_org: str) -> list:
+    """The supplier's deliveries to a shop on the books in the last four weeks: the payments made on delivery."""
     f = _shop_firm(store, shop_org)
     if f is None:
-        return 0.0
+        return []
     cause = f"routine:delivery:{f.id}"
-    total = 0
-    for t in store.ledger.transfers:
-        if t.cause == cause and t.src == shop_org and t.dst == supplier_org and store.day - 28 < t.t <= store.day:
-            head = t.memo.split(" ", 1)[0]
-            total += int(head) if head.isdigit() else 0
-    mondays = sum(1 for d in range(max(0, store.day - 27), store.day + 1) if dow(d) == 0)   # the weeks on the books
-    return total / max(1, min(4, mondays))
+    return [t for t in store.ledger.transfers if t.cause == cause and t.src == shop_org and t.dst == supplier_org
+            and store.day - 28 < t.t <= store.day]
+
+
+def _baskets(t) -> int:
+    head = t.memo.split(" ", 1)[0]
+    return int(head) if head.isdigit() else 0
+
+
+def volume(store: Store, shop_org: str, supplier_org: str) -> float:
+    """A shop's average weekly baskets delivered by the supplier over the last four weeks: over the Mondays from the
+    first delivery on the books (wave 3, S7: the weeks the books cover, not weeks before them)."""
+    rows = deliveries(store, shop_org, supplier_org)
+    if not rows:
+        return 0.0
+    mondays = sum(1 for d in range(rows[0].t, store.day + 1) if dow(d) == 0)
+    return sum(_baskets(t) for t in rows) / max(1, min(4, mondays))
 
 
 def club_shops(store: Store, club_org: str) -> list[str]:
@@ -347,12 +382,26 @@ def _supplier_records(store: Store, d, writer: str) -> list[str]:
         vol = buyer_volume(store, b, d.org)
         what = "a shop" if _shop_firm(store, b) is not None else (
             "a buying group of the shops " + ", ".join(store.get("orgs", s).name for s in club_shops(store, b)))
-        rows.append(f"- {store.get('orgs', b).name} ({what}): average {round(vol):,} baskets a week over the last four "
-                    f"weeks; current discount {current_discount(store, d.org, b)}%; the most its volume allows: "
-                    f"{standards.most_discount(vol)}%")
+        shops = [b] if _shop_firm(store, b) is not None else club_shops(store, b)
+        on_books = sorted((t for s in shops for t in deliveries(store, s, d.org)), key=lambda t: t.t)
+        if on_books:
+            weeks = sum(1 for x in range(on_books[0].t, store.day + 1) if dow(x) == 0)
+            avg = (f"average {round(vol):,} baskets a week over the {min(4, weeks)} week{'' if min(4, weeks) == 1 else 's'}"
+                   f" from {investment_short(on_books[0].t)}")
+        else:
+            avg = "no deliveries on the books in the last four weeks"
+        rows.append(f"- {store.get('orgs', b).name} ({what}): {avg}; current discount "
+                    f"{current_discount(store, d.org, b)}%; the most its volume allows: {standards.most_discount(vol)}%")
+        for t in on_books:
+            rows.append(f"  - delivered {investment_short(t.t)} to {name_of_who(store, t.src)}: {t.memo}")
     if rows:
         return out + ["Trade accounts of the correspondent's:"] + rows
     return out + ["The correspondent has no shop or buying group on record."]
+
+
+def investment_short(day: int) -> str:
+    from townsim.town import investment
+    return investment.short(day)
 
 
 def _level(store: Store, household: str):

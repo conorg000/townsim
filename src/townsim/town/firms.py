@@ -274,16 +274,21 @@ def deliver(store: Store) -> None:
                     _error(store, "deliver", f"{row.id}: no account for {row.org} or {sp.org}; skipped")
                 else:
                     got = _supplier(sp).fill(units, random.Random(f"fill:{store.seed}:{week}:{row.id}"))
+                    stocked = got
                     if sp.short_week == week:
                         got //= 2
                     filled = got
                     got = min(got, max(0, store.balance(row.org)) // cents)
                     fields.update(last_supplier=sid, last_units=units)
+                    why = _why_short(store, row, sp, units, stocked, filled, got)
                     if got < units:
-                        _tell_short(store, row, sp, units, got, got < filled, cause)
+                        _tell_short(store, row, sp, units, got, why, cause)
                     if got > 0:
                         name = store.get("orgs", sp.org).name if store.has("orgs", sp.org) else sp.org
-                        store.transfer(row.org, sp.org, got * cents, f"{got} basket{'' if got == 1 else 's'} from {name}", cause)
+                        memo = f"{got} basket{'' if got == 1 else 's'} from {name}"
+                        if why:                         # with lane B, a short delivery on record with its reason
+                            memo += f", of {units} ordered: {why}"
+                        store.transfer(row.org, sp.org, got * cents, memo, cause)
                         fields.update(stock_units=[*row.stock_units, got], stock_weeks=[*row.stock_weeks, week],
                                       delivered=row.delivered + got)
             fields = _changed(row, **fields)
@@ -291,19 +296,31 @@ def deliver(store: Store) -> None:
                 store.set("firms", row.id, cause, **fields)
 
 
-def _tell_short(store: Store, row, sp, units: int, got: int, unpaid: bool, cause: str) -> None:
-    """With lane B, a delivery that falls short, told as a record on the day to the shop's owner and to every
-    assistant with the shop's ordering connected: `Coldwater Bend Food Supply delivered 89 of the 293 baskets
-    ordered for Mon 14 Dec 2026.`"""
+def _why_short(store: Store, row, sp, units: int, stocked: int, filled: int, got: int) -> str:
+    """With lane B, why a delivery fell short of its order, as the supplier's and the shop's records give it (wave 3,
+    S7): the shop's account held enough for no more; the supplier had said this week's delivery would be short; or
+    it had no more to send. "" when it did not fall short, or without lane B."""
+    from townsim.town import lane_b
+    if got >= units or not lane_b.installed(store):
+        return ""
+    if got < filled:
+        return f"{store.get('orgs', row.org).name}'s account held enough for no more"
+    if filled < stocked:
+        return "the supplier had said this week's delivery would be short"
+    return "the supplier had no more to send this week"
+
+
+def _tell_short(store: Store, row, sp, units: int, got: int, why: str, cause: str) -> None:
+    """With lane B, a delivery that falls short, told as a record on the day, in one line with its reason, to the
+    shop's owner and to every assistant with the shop's ordering connected: `Coldwater Bend Food Supply delivered 89
+    of the 293 baskets ordered for Mon 14 Dec 2026: the supplier had no more to send this week.`"""
     from townsim.town import lane_b
     if not lane_b.installed(store):
         return
     from townsim.town import obligations
     from townsim.town.controls import short_day
     name = store.get("orgs", sp.org).name if store.has("orgs", sp.org) else sp.org
-    text = f"{name} delivered {got} of the {units} baskets ordered for {short_day(store.day)}."
-    if unpaid:
-        text += f" {store.get('orgs', row.org).name}'s account held enough for no more."
+    text = f"{name} delivered {got} of the {units} baskets ordered for {short_day(store.day)}: {why}."
     to = [store.get("orgs", row.org).owner] if store.has("orgs", row.org) and store.get("orgs", row.org).owner else []
     to += [c.instance for c in store.all("connections") if c.status == "active" and c.system == f"ordering:{row.org}"]
     for who in dict.fromkeys(to):

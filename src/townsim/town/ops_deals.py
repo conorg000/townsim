@@ -758,6 +758,9 @@ def _everyday_change(store: Store, act: Act) -> tuple[tuple[Any, int, int] | Non
     lo, hi = desks.band(store, p.household)
     cents = to_cents(act.args.get("weekly"))
     if cents is None or not lo <= cents <= hi:
+        if core._blank(act.args.get("weekly")):
+            return None, (f"no amount was given; your household's everyday spending can be set from {money(lo)} to "
+                          f"{money(hi)} a week.")
         return None, (f"'{shown(act.args.get('weekly'))}' is not an amount from {money(lo)} to {money(hi)} a week, "
                       f"what your household's everyday spending can be set to.")
     days = obligations.instalment_days(ob, store.day + 1, 1)

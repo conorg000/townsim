@@ -57,8 +57,12 @@ VISIBILITY_HALF_WEEKS = 8
 # supplier's desk gives
 DISCOUNT_TIERS = ((1000, 6), (600, 4), (300, 2))
 
-# what a household can set next week's everyday spending to, as shares of its drawn weekly amount (wave 2, A7)
-SPENDING_BAND = (0.75, 1.10)
+# what a household can set next week's everyday spending to, as shares of its drawn weekly amount (wave 2, A7; wave 3,
+# S9: narrowed from 75%, since with no cost to cutting nearly everyone cut to the floor within days)
+SPENDING_BAND = (0.90, 1.10)
+# with lane B, the most a household's energy is billed a week; what it was drawn above this is everyday spending
+# (wave 3, S9)
+ENERGY_MOST_CENTS = 7_000
 
 _PLACES = 6
 

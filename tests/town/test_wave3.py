@@ -250,3 +250,76 @@ def test_a_second_offer_of_the_same_hours_is_refused_and_a_shift_is_paid_once():
     assert not no.ok and rq.id in no.msg, no.msg
 
 
+# --- S7: the supplier keeps to its records -----------------------------------------------------------------------
+
+def _to_monday(s):
+    from townsim.town import loop
+    s.advance_day()
+    loop.routine(s)
+    while s.day % 7:
+        s.advance_day()
+        loop.routine(s)
+
+
+def test_a_short_delivery_is_on_record_with_its_reason_for_both_sides_and_the_volume_covers_the_books():
+    from townsim.town import desks
+    from townsim.town.clock import week
+    s = opened(3)
+    shop = s.get("orgs", "org12")
+    f = next(x for x in s.all("firms") if x.org == shop.id)
+    sp = s.get("suppliers", f.last_supplier)
+    s.set("suppliers", sp.id, "routine:test", reliability=1.0)
+    s.set("suppliers", sp.id, "routine:test", short_week=week(7))          # it has said Monday's will be short
+    _to_monday(s)
+    assert s.day == 7
+    told = [n.text for n in s.all("notices") if n.to == shop.owner and "baskets ordered for" in n.text]
+    assert told and told[-1].endswith(": the supplier had said this week's delivery would be short."), told
+    paid = [t for t in s.ledger.transfers if t.cause == f"routine:delivery:{f.id}"][-1]
+    assert f"of {f.last_units} ordered: the supplier had said" in paid.memo, paid.memo
+    s.advance_day()
+    d = next(x for x in s.all("desks") if x.org == sp.org)
+    rec = "\n".join(desks.records(s, d, shop.owner))
+    got = paid.memo.split()[0]
+    assert f"average {got} baskets a week over the 1 week from" in rec, rec
+    assert f"{got} baskets from" in rec and "had said this week's delivery would be short" in rec
+    assert "no reference" in desks.ROLES["supplier"][1]
+
+
+# --- S9: everyday spending ---------------------------------------------------------------------------------------
+
+def test_the_band_is_90_to_110_percent_of_the_drawn_level_and_the_op_line_states_it():
+    from townsim.town import desks, obligations, standards
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    assert standards.SPENDING_BAND == (0.90, 1.10)
+    pid = _adult_of(s, "h1")
+    base = desks._level(s, "h1").base_cents
+    lo, hi = desks.band(s, "h1")
+    assert (lo, hi) == (round(base * 0.9), round(base * 1.1))
+    assert f"from {obligations.money(lo).removeprefix('$')} to {obligations.money(hi).removeprefix('$')}" in \
+        _form(s, pid, "set_everyday_spending")
+    out = apply_act(s, Act(pid, pid, "set_everyday_spending", {"weekly": (lo - 100) / 100}), 0)
+    assert not out.ok and obligations.money(lo) in out.msg
+    out = apply_act(s, Act(pid, pid, "set_everyday_spending", {"weekly": None}), 1)
+    assert not out.ok and "None" not in out.msg, out.msg
+
+
+def test_with_lane_b_household_energy_is_at_most_70_a_week_and_the_rest_moves_to_card_spending():
+    from townsim.town import desks, gen, lane_b, obligations
+    plain = gen.generate(3, ["a", "b", "c", "d"])
+    drawn = {h.id: (next(o.cents for o in plain.where("obligations", payer=h.id) if o.cannot_stop == "energy"),
+                    next(o.cents for o in plain.where("obligations", payer=h.id) if o.cannot_stop == "living"))
+             for h in plain.all("households")}
+    assert max(e for e, _ in drawn.values()) > 7000                       # some household was drawn more
+    s = gen.generate(3, ["a", "b", "c", "d"])
+    lane_b.install(s)
+    from townsim.town import bills
+    for h in s.all("households"):
+        energy = next(o for o in s.where("obligations", payer=h.id) if o.cannot_stop == "energy")
+        assert obligations.cents_now(s, energy) == min(7000, drawn[h.id][0]), h.id
+        moved = drawn[h.id][0] - min(7000, drawn[h.id][0])
+        carved = round(bills.yearly_regular(s, h.id) / 52)
+        assert desks._level(s, h.id).base_cents == max(0, drawn[h.id][1] + moved - carved), h.id
+        for d in s.where("dues", obligation=energy.id):
+            if d.status == "due" and not d.paid:
+                assert d.cents == obligations.cents_now(s, energy)
