@@ -840,17 +840,132 @@ def _state(b: Bill, today: int) -> str:
 
 def owed_lines(store: Store, account: str, reader: str = "") -> list[str]:
     """The person's view: each unpaid bill of `account`, oldest due first; of a household's, only for the adult who
-    deals with its bills (F1)."""
+    deals with its bills (F1); for a reader, only as their habit with the post has them notice it (wave 4, B2), and
+    none at all where the account and its letters are handed to its assistant (B3)."""
     if not installed(store):
         return []
     if reader and not _business(store, account) and holder(store, account) != reader:
         return []
+    if reader and handed(store, account):
+        return []
     out = []
     for b in sorted((b for b in store.all("bills") if b.status == "open"), key=lambda b: (b.due, id_key(b.id))):
         bg = _billing_of(store, b)
-        if bg.account == account:
+        if bg.account == account and (not reader or noticed(store, b, reader)):
             out.append(f"Bill {b.ref} from {_org_name(store, bg.biller)}: {b.what}; {_state(b, store.day)}")
     return out
+
+
+# --- what people attend to (wave 4, B2 and B3) ------------------------------------------------------------------------
+
+ON_TOP, LAST_DAYS, SLIDE = "on top", "last days", "slide"
+HABIT_SHARES = ((ON_TOP, 1 / 3), (LAST_DAYS, 1 / 2), (SLIDE, 1 / 6))    # the ruling: a third, a half, the rest
+LAST_DAYS_BEFORE = 3                # a bill left to the last days is looked at from three days before it is due
+HABIT_LINES = {
+    ON_TOP: "You keep track of each bill from the day it comes until it is paid.",
+    LAST_DAYS: "You leave each bill until the last few days before it is due.",
+    SLIDE: "You let bills slide until a reminder comes.",
+}
+
+
+def habit(store: Store, pid: str) -> str:
+    """How `pid` keeps up with the post: on top of it, leaving bills to the last days, or letting them slide; drawn
+    per person on a stream of its own (`Random("bills-habit:<seed>:<person>")`), in the ruled shares."""
+    r = random.Random(f"bills-habit:{store.seed}:{pid}").random()
+    for name, share in HABIT_SHARES:
+        if r < share:
+            return name
+        r -= share
+    return SLIDE
+
+
+def deals_with(store: Store, pid: str) -> list[str]:
+    """The accounts whose bills `pid` deals with: their household's, when they are its bills' adult, and each
+    business of theirs that is billed."""
+    billed = {bg.account for bg in store.all("billings")}
+    out = []
+    if store.has("people", pid):
+        h = store.get("people", pid).household
+        if h in billed and holder(store, h) == pid:
+            out.append(h)
+    out += [o.id for o in store.all("orgs") if o.owner == pid and not o.outside and o.id in billed]
+    return out
+
+
+def habit_line(store: Store, pid: str) -> str:
+    """The line among a person's own facts that states their habit with the post, for one who deals with bills not
+    handed to an assistant (B3: where every account they deal with is, the habit governs nothing on their page); ""
+    otherwise, and without bills (lane B)."""
+    if not installed(store) or not [a for a in deals_with(store, pid) if not handed(store, a)]:
+        return ""
+    return HABIT_LINES[habit(store, pid)]
+
+
+def handed(store: Store, account: str) -> bool:
+    """Whether `account`'s bills are handed to its assistant (B3): its account connected with access that can pay
+    (a weekly limit above nothing, or full) and its letters connected, read only at least."""
+    from townsim.town import connections
+    inst = next((i for i in store.all("instances") if i.client == account and i.status == "active"), None)
+    if inst is None:
+        return False
+    pays = connections.connection_on(store, inst.id, f"account:{account}")
+    letters = connections.connection_on(store, inst.id, f"letters:{account}")
+    can_pay = pays is not None and (pays.scope == "free" or (pays.scope == "limit" and pays.weekly_cents > 0))
+    return can_pay and letters is not None
+
+
+def noticed(store: Store, b: Bill, reader: str) -> bool:
+    """Whether `reader` has `b` in mind today, by their habit: on top of the post, every unpaid bill; leaving it to
+    the last days, from three days before it is due; letting things slide, once a reminder has come."""
+    kind = habit(store, reader)
+    if kind == ON_TOP:
+        return True
+    if kind == LAST_DAYS:
+        return store.day >= b.due - LAST_DAYS_BEFORE or b.reminders > 0
+    return b.reminders > 0
+
+
+def letter_bill(store: Store, message_id: str) -> Bill | None:
+    """The bill whose letter `message_id` is (not a reminder), or None."""
+    if not installed(store):
+        return None
+    return next((b for b in store.all("bills") if b.letter == message_id), None)
+
+
+def news_line(store: Store, b: Bill) -> str:
+    """The one line its adult reads the day a bill comes (B2): the biller, the sum and the due date; no reference."""
+    bg = _billing_of(store, b)
+    what = "A renewal notice" if bg.kind == "insurance" and b.issued == bg.renews - NOTICE_DAYS else "A bill"
+    name = _org_name(store, bg.biller)
+    cents = b.cents - b.credit
+    if cents <= 0:
+        return f"{what} came from {name}: {money(b.cents)}, covered by the credit on the account."
+    return f"{what} came from {name}: {money(cents)}, due by {date_text(b.due)}."
+
+
+def unpaid_text(store: Store, account: str) -> str:
+    """Going through the unpaid bills of `account` (B2's op): each with its reference, oldest due first."""
+    rows = []
+    for b in sorted((b for b in store.all("bills") if b.status == "open"), key=lambda b: (b.due, id_key(b.id))):
+        bg = _billing_of(store, b)
+        if bg.account == account:
+            fee = f", with a late fee of {money(b.fee)}" if b.fee else ""
+            rows.append(f"  Bill {b.ref} from {_org_name(store, bg.biller)}: {b.what}; {money(owed(b))}{fee}, "
+                        f"{'was due' if b.due < store.day else 'due'} {date_text(b.due)}")
+    if not rows:
+        return "No bills are unpaid."
+    return "\n".join([f"Unpaid bills ({len(rows)}):"] + rows)
+
+
+def on_file_line(store: Store, account: str) -> str:
+    """The line of the assistant's section of a page when its bills are handed over (B3) and any is unpaid, or ""."""
+    if not installed(store) or not handed(store, account):
+        return ""
+    n = sum(1 for b in store.all("bills") if b.status == "open" and _billing_of(store, b).account == account)
+    if not n:
+        return ""
+    whose = "the household's" if not _business(store, account) else f"{_org_name(store, account)}'s"
+    return f"{n} bill{'' if n == 1 else 's'} unpaid on file; your assistant has {whose} letters."
 
 
 def seat_lines(store: Store, accounts: set[str]) -> list[str]:

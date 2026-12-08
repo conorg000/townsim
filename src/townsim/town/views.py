@@ -182,6 +182,10 @@ def _item_lines(store: Store, row: Any) -> list[str]:
     not know (at most three, then a line counting the rest)."""
     if not isinstance(row, Message):
         return [" ".join(row.text.split())]
+    from townsim.town import bills
+    b = bills.letter_bill(store, row.id)            # with lane B: a bill as it comes, on one line (wave 4, B2)
+    if b is not None:
+        return [bills.news_line(store, b)]
     lines = [f"From {_letter_head(store, row)}:"] + _quoted(row.text)
     return lines + unknown.reader_lines(unknown.present(row.unknown, row.text))
 

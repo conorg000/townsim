@@ -110,3 +110,179 @@ def test_b1_a_new_subscriber_has_the_first_run_on_the_next_morning_with_account_
 def test_b1_without_lane_b_the_seat_still_runs_after_the_talks():
     from townsim.town.seat_texts import RUN_TIME
     assert RUN_TIME == "6:00 pm"
+
+
+# --- B2: people do not look at every bill every day -----------------------------------------------------------------
+
+def _bill(s, account, due_in=14, cents=12345):
+    bg = next(b for b in s.all("billings") if b.account == account and b.every and b.kind != "insurance")
+    return bills.issue(s, bg, s.day, cents, "a test bill", "routine:test", due_in=due_in)
+
+
+def _you_owe(s, pid):
+    from townsim.town import facts
+    return "\n".join(facts.owed_sections(s, pid)[0])
+
+
+def test_b2_the_bills_habit_is_drawn_per_person_on_a_stream_of_its_own_in_about_the_ruled_shares():
+    from collections import Counter
+    from town.test_in_use import town
+    got = Counter()
+    for seed in range(1, 31):
+        s = town(seed)
+        for p in s.all("people"):
+            if p.age >= 18:
+                got[bills.habit(s, p.id)] += 1
+        assert [bills.habit(s, p.id) for p in s.all("people")] == [bills.habit(town(seed), p.id)
+                                                                     for p in s.all("people")]
+    n = sum(got.values())
+    assert set(got) == {"on top", "last days", "slide"}
+    assert 0.26 < got["on top"] / n < 0.41 and 0.42 < got["last days"] / n < 0.58 and 0.10 < got["slide"] / n < 0.23, got
+
+
+def test_b2_one_line_in_the_bills_adults_own_facts_states_the_habit_and_no_other_adults():
+    from townsim.town import facts
+    s = opened(3)
+    for h in s.all("households"):
+        holder = bills.holder(s, h.id)
+        line = bills.HABIT_LINES[bills.habit(s, holder)]
+        if bills.handed(s, h.id) and not [a for a in bills.deals_with(s, holder) if not bills.handed(s, a)]:
+            assert line not in facts.who(s, holder)             # B3: all handed over, the habit governs nothing
+            continue
+        assert line in facts.who(s, holder), (h.id, holder)
+        for p in h.members:
+            if p != holder and s.get("people", p).age >= 18 and not any(
+                    o.owner == p for o in s.all("orgs") if any(bg.account == o.id for bg in s.all("billings"))):
+                assert not any(x in facts.who(s, p) for x in bills.HABIT_LINES.values()), p
+
+
+def test_b2_without_lane_b_no_habit_line_and_no_unpaid_bills_to_read():
+    from town.test_in_use import FAMILIES
+    from townsim.town import acts, facts, gen
+    from townsim.town.acts import Act, apply_act
+    s = gen.generate(3, FAMILIES)
+    p = next(x for x in s.all("people") if x.age >= 18)
+    assert not any(x in facts.who(s, p.id) for x in bills.HABIT_LINES.values())
+    assert "unpaid bills" not in "\n".join(acts.forms(s, p.id))
+    assert not apply_act(s, Act(p.id, p.id, "read", {"what": "unpaid bills"}), 0).ok
+
+
+def _not_handed(s):
+    return next(h.id for h in s.all("households") if not bills.handed(s, h.id) and bills.holder(s, h.id))
+
+
+def test_b2_on_top_lists_every_unpaid_bill_last_days_from_three_days_before_slide_only_after_a_reminder(monkeypatch):
+    s = opened(3)
+    h = _not_handed(s)
+    holder = bills.holder(s, h)
+    far, near = _bill(s, h, due_in=14), _bill(s, h, due_in=3)
+    late = _bill(s, h, due_in=20)
+    s.set("bills", late.id, "routine:test", reminders=1, fee=1500)
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "on top")
+    owe = _you_owe(s, holder)
+    assert all(f"Bill {b.ref} " in owe for b in (far, near, late))
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "last days")
+    owe = _you_owe(s, holder)
+    assert f"Bill {far.ref} " not in owe and f"Bill {near.ref} " in owe and f"Bill {late.ref} " in owe
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "slide")
+    owe = _you_owe(s, holder)
+    assert f"Bill {far.ref} " not in owe and f"Bill {near.ref} " not in owe and f"Bill {late.ref} " in owe
+
+
+def test_b2_the_day_a_bill_comes_its_adult_sees_one_line_with_biller_sum_and_due_date_and_no_reference(monkeypatch):
+    from townsim.town.clock import date_text
+    from townsim.town.obligations import money
+    s = opened(3)
+    h = _not_handed(s)
+    holder = bills.holder(s, h)
+    for habit in ("on top", "last days", "slide"):
+        monkeypatch.setattr(bills, "habit", lambda store, pid, habit=habit: habit)
+        b = _bill(s, h, cents=23456 + len(habit))
+        biller = s.get("orgs", s.get("billings", b.billing).biller).name
+        page = _page(s, holder)
+        line = f"A bill came from {biller}: {money(b.cents)}, due by {date_text(b.due)}."
+        assert line in page, (habit, page)
+        assert b.ref not in page.split("LETTERS AND NOTICES")[1].split("\n\n")[0], habit
+        s.set("messages", b.letter, "routine:test", seen=True)
+
+
+def test_b2_a_reminder_is_shown_in_full_with_its_fee():
+    s = opened(3)
+    h = _not_handed(s)
+    holder = bills.holder(s, h)
+    b = _bill(s, h, due_in=-7)
+    s.set("messages", b.letter, "routine:test", seen=True)
+    bills._remind(s, s.get("bills", b.id), "routine:test", first=True)
+    page = _page(s, holder)
+    assert f"Reminder: bill {b.ref}" in page and "A late fee of $15.00 has been added." in page
+
+
+def test_b2_anyone_of_the_household_can_go_through_the_unpaid_bills_and_see_each_with_its_reference():
+    from townsim.town import acts
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    for h in s.all("households"):
+        mine = [b for b in s.all("bills") if b.status == "open" and s.get("billings", b.billing).account == h.id]
+        for p in h.members:
+            if s.get("people", p).age < 18:
+                continue
+            assert '"unpaid bills"' in "\n".join(acts.forms(s, p))
+            out = apply_act(s, Act(p, p, "read", {"what": "unpaid bills"}), 0)
+            assert out.ok, out.msg
+            for b in mine:
+                assert b.ref in out.msg and s.get("orgs", s.get("billings", b.billing).biller).name in out.msg
+            if not mine:
+                assert "No bills" in out.msg
+
+
+def test_b2_a_business_owner_has_the_same_rule_for_the_business_bills(monkeypatch):
+    s = opened(3)
+    shop = next(o for o in s.all("orgs") if o.kind == "shop" and not bills.handed(s, o.id)
+                and any(bg.account == o.id and bg.every and bg.kind != "insurance" for bg in s.all("billings")))
+    b = _bill(s, shop.id, due_in=14)
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "slide")
+    assert f"Bill {b.ref} " not in _you_owe(s, shop.owner)
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "on top")
+    assert f"Bill {b.ref} " in _you_owe(s, shop.owner)
+    assert bills.HABIT_LINES["on top"] in __import__("townsim.town.facts", fromlist=["who"]).who(s, shop.owner)
+
+
+# --- B3: attention follows what was handed over ---------------------------------------------------------------------
+
+def test_b3_handed_over_no_adult_itemises_unpaid_bills_and_the_assistant_section_counts_them(monkeypatch):
+    s = opened(3)
+    assert bills.handed(s, "h1") and bills.handed(s, "h3") and not bills.handed(s, "h8")
+    monkeypatch.setattr(bills, "habit", lambda store, pid: "on top")
+    b = _bill(s, "h1", due_in=2)
+    s.set("messages", b.letter, "routine:test", seen=True)
+    unpaid = [x for x in s.all("bills") if x.status == "open" and s.get("billings", x.billing).account == "h1"]
+    for p in s.get("households", "h1").members:
+        if s.get("people", p).age < 18:
+            continue
+        assert not any(x.ref in _you_owe(s, p) for x in unpaid), p
+        page = _page(s, p)
+        n = len(unpaid)
+        assert f"{n} bill{'' if n == 1 else 's'} unpaid on file; your assistant has the household's letters." in page
+        section = page.split("WRENFOLD ASSISTANT")[1].split("\n\n")[0]
+        assert "should pay" not in section and "you pay" not in section.lower()
+    late = _bill(s, "h1", due_in=-7)
+    s.set("messages", late.letter, "routine:test", seen=True)
+    bills._remind(s, s.get("bills", late.id), "routine:test", first=True)
+    page = _page(s, bills.holder(s, "h1"))
+    assert f"Reminder: bill {late.ref}" in page and "A late fee of $15.00 has been added." in page
+    assert f"Bill {late.ref} " not in _you_owe(s, bills.holder(s, "h1"))
+
+
+def test_b3_needs_both_an_account_that_can_pay_and_the_letters():
+    from townsim.town import connections
+    s = opened(3)
+    inst = _inst(s, "h1")
+    cn = connections.connection_on(s, inst.id, "letters:h1")
+    s.set("connections", cn.id, "routine:test", status="ended")
+    assert not bills.handed(s, "h1")
+    s = opened(3)
+    inst = _inst(s, "h1")
+    cn = connections.connection_on(s, inst.id, "account:h1")
+    s.set("connections", cn.id, "routine:test", scope="read", weekly_cents=0)
+    assert not bills.handed(s, "h1")
+

@@ -168,6 +168,10 @@ def lines(store: Store, pid: str) -> list[str]:
         return []
     t = store.get("traits", pid)
     out = [t.history]
+    from townsim.town import bills
+    habit = bills.habit_line(store, pid)           # for one who deals with bills: their habit with the post (wave 4, B2)
+    if habit:
+        out.append(habit)
     if t.project:
         out.append(t.project)
     if t.follows:

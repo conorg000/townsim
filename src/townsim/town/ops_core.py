@@ -1020,10 +1020,16 @@ def _do_answer(store: Store, act: Act, cause: str) -> str:
 
 # read
 
-def _what(act: Act) -> str | None:
+UNPAID = "unpaid bills"             # with lane B: going through the bills not yet paid (wave 4, B2)
+
+
+def _what(act: Act, store: Store | None = None) -> str | None:
     what = act.args.get("what")
     if isinstance(what, str) and what.strip().lower() in _READS:
         return what.strip().lower()
+    if isinstance(what, str) and what.strip().lower() == UNPAID and store is not None:
+        from townsim.town import bills
+        return UNPAID if bills.installed(store) else None
     return None
 
 
@@ -1031,12 +1037,16 @@ def _check_read(store: Store, act: Act) -> str | None:
     source, why = from_account(store, act)
     if source is None:
         return why
-    return None if _what(act) is not None else f"'{shown(act.args.get('what'))}' is not something that can be read."
+    return None if _what(act, store) is not None else f"'{shown(act.args.get('what'))}' is not something that can be read."
 
 
 def _do_read(store: Store, act: Act, cause: str) -> str:
     own = _source(store, act)
-    what = _what(act)
+    what = _what(act, store)
+    if what == UNPAID:
+        from townsim.town import bills
+        from townsim.town.acts import household_of_savings, is_savings
+        return bills.unpaid_text(store, household_of_savings(own) if is_savings(own) else own)
     if what == "agreements":
         from townsim.town import facts                # facts reads the operations' modules
         text = agreements_text(store, own)
@@ -1101,6 +1111,7 @@ state_limits("standing_payment", ('"note": "<what for>"', f'"note": "<what for, 
 state_limits("message", ('"<what you write>"', f'"<what you write, at most {LETTER_WORDS} words>"'))
 state_limits("request", ('"<what you ask for>"', f'"<what you ask for, at most {REQUEST_WORDS} words>"'))
 state_limits("answer", ('"<optional words>"', f'"<optional words, at most {MAX_WORDS} words>"'))
+state_limits("read", ('"agreements"}', '"agreements" | "unpaid bills"}'))       # with lane B (wave 4, B2)
 state_limits("write_notes", ('"<for yourself>"', f'"<for yourself, at most {NOTES_WORDS} words; replaces what is there>"'))
 
 

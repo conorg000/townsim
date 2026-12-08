@@ -122,7 +122,9 @@ def test_stance_line_shown_to_staff_and_owner_only(seed):
             assert not [stem for stem in NEUTRAL_BANNED if stem in low], lines[0]
     assert shown >= 2
     plain = town(seed)                                   # without the opening nobody's description changes
-    assert all(traits.lines(plain, p.id) == [x for x in traits.lines(s, p.id) if name not in x]
+    habits = set(bills.HABIT_LINES.values())             # but the bills' habit line, which follows who deals with
+    assert all([x for x in traits.lines(plain, p.id) if x not in habits]   # them and what is handed over (wave 4, B2)
+               == [x for x in traits.lines(s, p.id) if name not in x and x not in habits]
                for p in s.all("people"))
 
 

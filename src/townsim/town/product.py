@@ -654,8 +654,11 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
         if missing:
             lines.append(f"Not connected: {', '.join(missing)}.")
         if lane_b.installed(store):
-            from townsim.town import runlog
+            from townsim.town import bills, runlog
             lines += runlog.client_lines(store, pid, inst)
+            on_file = bills.on_file_line(store, client)     # bills handed over: counted, not itemised (wave 4, B3)
+            if on_file:
+                lines.append(on_file)
     return (pr.name.upper(), lines) if lines else None
 
 

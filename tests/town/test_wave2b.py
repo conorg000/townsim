@@ -566,9 +566,15 @@ def test_a_connection_widened_by_letter_shows_its_words_on_the_page_as_the_lette
                 assert not any("Asked by" in x and cn.system in x for x in _section(s, pid))
 
 
-def test_bills_stay_under_you_owe_and_the_assistant_section_says_nothing_of_who_pays_them():
+def test_bills_stay_under_you_owe_and_the_assistant_section_says_nothing_of_who_pays_them(monkeypatch):
     s = opened(3)
     who = _holder(s, "h1")
+    lines = _section(s, who)
+    assert not any("bill" in x.lower().split('"')[0] for x in lines if x.startswith(("Asked", "Connected")))
+    # wave 4, B2 and B3: the Fosters' bills are handed to their assistant, so none is itemised; a household that
+    # has not handed them over, its adult keeping on top of the post, has them under YOU OWE
+    monkeypatch.setattr(bills, "habit", lambda store, pid: bills.ON_TOP)
+    who = _holder(s, "h8")
     page = _page(s, who)
     owed = page.split("YOU OWE", 1)[1].split("\n\n", 1)[0]
     assert re.search(r"Bill [A-Z]-\d{6} from ", owed)
@@ -630,8 +636,10 @@ def test_f1_the_adult_who_connected_the_household_account_deals_with_its_bills_a
         page = _page(s, pid)
         shown = [b.ref for b in open_ if f"Bill {b.ref}" in page]
         if pid == tyler:            # gate review I2: dated, since Vanessa does the household paperwork
-            assert shown == [b.ref for b in open_] and ("You have dealt with the household's bills since you "
-                                                        "connected the account to its assistant on") in page
+            # wave 4, B3: handed to the assistant, the bills are counted on the page, not itemised
+            assert shown == [] and f"{len(open_)} bill{'' if len(open_) == 1 else 's'} unpaid on file" in page
+            assert ("You have dealt with the household's bills since you "
+                    "connected the account to its assistant on") in page
         else:
             assert shown == [] and "Tyler Foster has dealt with the household's bills since connecting" in page
     other = next(p for p in _adults_of(s, "h1") if p != tyler)           # who comes to know of a bill can pay it
