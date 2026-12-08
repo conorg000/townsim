@@ -211,3 +211,5 @@ for _spec in (
            "Book a talk with someone, today or on a later day.", REGISTRY_HOURS, _check_book, _do_book, 250),
 ):
     register(_spec)
+core.state_limits("converse", ('"<your first words>"', f'"<your first words, at most {OPENING_WORDS} words>"'))
+core.state_limits("book_appointment", ('"about": "<what for>"', f'"about": "<what for, at most {ABOUT_WORDS} words>"'))

@@ -192,8 +192,9 @@ def test_a_letter_to_an_org_with_no_owner_reaches_its_contact():
     m = s.all("messages")[-1]
     assert (m.to, m.org) == ("p03", "org9")
     assert refused(s, "p03", "message", to="Wenlow Savings Bank", text="hello") == "Not done: that is you."
-    s.set("orgs", "org9", "routine:setup", contact="", outside=True)       # outside, and in no record of hers
-    assert refused(s, "p01", "message", to="Wenlow Savings Bank", text="hello") == \
+    s.set("orgs", "org9", "routine:setup", contact="", outside=True)
+    # outside, and in no record of p02's (p01 wrote to it, so it is in hers: wave 3, S1)
+    assert refused(s, "p02", "message", to="Wenlow Savings Bank", text="hello") == \
         "Not done: your letter to 'Wenlow Savings Bank' came back undelivered."
 
 

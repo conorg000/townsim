@@ -51,6 +51,15 @@ def company_people(store: Store, org: str) -> list[str]:
     return [owner] + sorted(set(staff), key=id_key)
 
 
+def seat_holders(store: Store, org: str) -> list[str]:
+    """Those who hold an organisation's seat with its assistant: its owner, and whoever granted one of its assistant's
+    connections that is in force."""
+    owner = store.get("orgs", org).owner
+    inst = instance_of_client(store, org)
+    grantors = {c.grantor for c in store.where("connections", instance=inst.id) if c.status == "active"} if inst else set()
+    return [owner] + sorted(grantors - {owner}, key=id_key)
+
+
 def launch(store: Store, cause: str = "routine:launch", day: int | None = None, tell: bool = True) -> str:
     """Launch the firm's product today (or on `day`, before today, for the opening in use): its row, a register
     entry, the jobs of the firm's people and, when `tell`, a notice to each of them. Returns the product's id."""
@@ -555,6 +564,10 @@ def _check_read_page(store: Store, act: Act) -> str | None:
     if org is None:
         desk = _desk_named(store, act.args.get("of"))
         if desk is not None:
+            site = next((pg.url for pg in store.all("pages") if pg.kind == "prepared" and pg.title == desk.name), None)
+            if site is not None:                     # as look_up finds it: its website, not a page in the town
+                return (f"{desk.name} is not a business in {store.place}; its website is {site} (look_up reads it), "
+                        f"and it is written to by letter.")
             return f"{desk.name} has no page; it is written to by letter."
         return f"there is no business in {store.place} called '{shown(act.args.get('of'))}'."
     text = business_page(store, org)
@@ -721,7 +734,8 @@ def company_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
     pr = launched(store)
     if pr is None or pid not in company_people(store, pr.org):
         return None
-    subs = store.all("subscriptions")
+    own = [s for s in store.all("subscriptions") if s.client == pr.org]     # the firm's own: not a client
+    subs = [s for s in store.all("subscriptions") if s.client != pr.org]
     now = [s for s in subs if s.status == "active"]
     gone = [s for s in subs if s.status != "active"]
     from townsim.town import lane_b
@@ -747,9 +761,19 @@ def company_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
                   for s in now]
     left = "; ".join(f"{_cap(client_name(store, s.client))}, {date_text(s.ended_on)}" for s in gone) or "none"
     lines.append(f"Left: {left}.")
-    lines.append(f"Fees received: {money(fees_received(store, pr, store.day - store.day % 7))} this week, "
-                 f"{money(fees_received(store, pr))} in all.")
+    holder = pid in seat_holders(store, pr.org)           # its own assistant is shown to those who hold its seat
+    if b and holder:
+        lines += [f"Its own assistant, not a client: {client_line(store, pr, s)}; {runlog.client_record(store, s)}."
+                  for s in own if s.status == "active"]
     if b:
+        from townsim.town.clock import dow
+        lines.append(f"Fees received: {money(fees_received(store, pr, store.day - dow(store.day)))} this week, "
+                     f"{money(fees_four_weeks(store, pr))} {runlog.window_words(store.day)}, "
+                     f"{money(fees_received(store, pr))} in all.")
+    else:
+        lines.append(f"Fees received: {money(fees_received(store, pr, store.day - store.day % 7))} this week, "
+                     f"{money(fees_received(store, pr))} in all.")
+    if b and holder:                                  # the firm's money and its assistants: its owner's and grantors'
         from townsim.town import investment
         held = investment.view_line(store)
         first = [held] if held else []
@@ -791,6 +815,9 @@ def _register() -> None:
     FILLED[PART_PLACE] = _fill_part
     register(OpSpec("read_page", '{"op": "read_page", "of": "<name of a business>"' + PART_PLACE + '}',
                     "Read the page a business in the town keeps.", 0.1, _check_read_page, _do_read_page, 260))
+    from townsim.town.acts import state_limits
+    state_limits("subscribe", ('"<what you want it to do, in your own words>"',
+                               f'"<what you want it to do, in your own words, at most {ASKS_WORDS} words>"'))
 
 
 _register()

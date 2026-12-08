@@ -125,6 +125,14 @@ def shown(value: Any) -> str:
     return text[:_SHOWN]
 
 
+def not_money(value: Any, what: str = "") -> str:
+    """Why `value` is refused as an amount of money (`what` says for what, e.g. " that can be paid"), in a plain
+    sentence: when none was written, that no amount was given; else the value quoted back."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return f"no amount of money was given{what.replace(' that can be paid', ' to pay')}."
+    return f"'{shown(value)}' is not an amount of money{what}."
+
+
 def _not_done(act: Act, reason: str, cause: str) -> Outcome:
     return Outcome(False, f"Not done: {reason}", act, cause)
 
@@ -566,6 +574,9 @@ def position_lacked(store: Store, pid: str, spec) -> str:
         return f"{op} is for the banker."
     if spec.who == "company":
         firm = next((o.name for o in store.all("orgs") if products and o.id == products[0].org), "the firm")
+        from townsim.town import lane_b
+        if lane_b.installed(store):
+            return f"{op} is for the owner of {firm}."
         return f"{op} is for {firm}'s owner and the people working there."
     if spec.who == "market":
         return f"{op} opens once a product is sold in {place}."
@@ -577,7 +588,7 @@ def positions(store: Store, pid: str) -> list[str]:
     an org in the town; `employed` in a job held today; `landlord` to a household, themselves or
     through their household; `banker`; `client`, an adult of a household, or the owner of a
     business, that has an active subscription (an instance); `market` once a product is launched; and
-    `company`, the launched product's firm's owner and anyone working there today."""
+    `company`, the launched product's firm's owner (and, without lane B, anyone working there today)."""
     person = store.get("people", pid)
     found = ["all"]
     if any(o.owner == pid and not o.outside for o in store.all("orgs")):
@@ -597,8 +608,10 @@ def positions(store: Store, pid: str) -> list[str]:
     if launched:
         found.append("market")
         org = launched[0].org
-        if any(o.id == org and o.owner == pid for o in store.all("orgs")) or any(
-                j.person == pid and j.org == org and jobs.current(j, store.day) for j in _rows(store, "jobs")):
+        from townsim.town import lane_b
+        staff = not lane_b.installed(store) and any(      # with lane B the firm's controls are its owner's alone
+            j.person == pid and j.org == org and jobs.current(j, store.day) for j in _rows(store, "jobs"))
+        if any(o.id == org and o.owner == pid for o in store.all("orgs")) or staff:
             found.append("company")
     return found
 
@@ -606,6 +619,16 @@ def positions(store: Store, pid: str) -> list[str]:
 # Parts of forms that are filled with the reader's own few things: each part, and what gives
 # the text in its place for a reader (`forms`). Registered with the operations they belong to.
 FILLED: dict[str, Callable[[Store, str], str]] = {}
+
+
+# With lane B, the limit of each written part of a form, stated where the operation is offered (wave 3, S5): by
+# operation, (the part as written, the same part with its limit). Each module adds those of its own operations.
+STATED: dict[str, list[tuple[str, str]]] = {}
+
+
+def state_limits(op: str, *parts: tuple[str, str]) -> None:
+    """Add the stated limits of `op`'s written parts (`STATED`)."""
+    STATED[op] = list(parts)
 
 
 def _example_fill(text: str) -> Callable[[Store, str], str]:
@@ -665,6 +688,11 @@ def forms(store: Store, actor: str) -> list[str]:
         for holder, fill in FILLED.items():
             if holder in form:
                 form = form.replace(holder, fill(store, actor))
+        if spec.name in STATED:
+            from townsim.town import lane_b
+            if lane_b.installed(store):
+                for part, limited in STATED[spec.name]:
+                    form = form.replace(part, limited, 1)
         if spec.name == "answer":
             form = _answers(store, actor, form)
         if spec.takes_from and form.endswith("}"):

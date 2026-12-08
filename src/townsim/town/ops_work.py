@@ -24,7 +24,7 @@ from typing import Any
 from townsim.town import firms, hours, jobs, obligations, statement
 from townsim.town import ops_core as core
 from townsim.town.acts import (FILLED, REGISTRY, YOUR_ACCOUNTS, Act, OpSpec, _alternatives, account_named, actor_name, dollars, fits,
-                               is_savings, name_of_who, not_a_person, register, shown, to_cents)
+                               is_savings, name_of_who, not_a_person, register, shown, to_cents, not_money)
 from townsim.town.clock import date_in, date_text
 from townsim.town.entities import Job, Org, Request
 from townsim.town.obligations import money
@@ -215,7 +215,7 @@ def _job_terms(store: Store, act: Act) -> tuple[str | None, int | None, float | 
         return None, None, None, "you own no business in the town."
     weekly = to_cents(act.args.get("weekly_pay"))
     if weekly is None:
-        return None, None, None, f"'{shown(act.args.get('weekly_pay'))}' is not an amount of money that can be paid."
+        return None, None, None, not_money(act.args.get('weekly_pay'), " that can be paid")
     h = _hours(act.args.get("hours"), MIN_JOB_HOURS, MAX_JOB_HOURS)
     if h is None:
         return None, None, None, (f"'{shown(act.args.get('hours'))}' is not a number of hours a week from "
@@ -333,7 +333,28 @@ def _check_offer_shifts(store: Store, act: Act) -> str | None:
     if _shift_pay(store, job, h) <= 0:
         return (f"{store.get('people', who).name} is paid {money(_weekly_now(store, job))} a week at "
                 f"{_org_name(store, job.org)}.")
+    from townsim.town import lane_b
+    if lane_b.installed(store):                          # one shift, one offer (wave 3, S8)
+        friday = jobs.pay_friday(store.day + 1)
+        same = next((rq for rq in store.all("requests") if rq.kind == "shifts" and rq.org == job.org and rq.to == who
+                     and rq.first == friday and rq.hours == h and rq.status in ("open", "accepted")), None)
+        if same is not None:
+            state = "accepted" if same.status == "accepted" else "not yet answered"
+            return (f"{store.get('people', who).name} already has your offer of {_h(h)} extra hours this week "
+                    f"({same.id}, {state}), paid {money(same.pay)} on {date_text(friday)}; the same hours offered "
+                    f"again would be paid twice.")
     return None
+
+
+def _same_shift(store: Store, rq: Request) -> Request | None:
+    """With lane B, an offer of the same extra hours, by the same employer to the same person for the same week, that
+    was accepted while `rq` was open: accepting `rq` too would pay that shift twice."""
+    from townsim.town import lane_b
+    if not lane_b.installed(store):
+        return None
+    return next((x for x in store.all("requests") if x.id != rq.id and x.kind == "shifts" and x.status == "accepted"
+                 and x.org == rq.org and x.to == rq.to and x.first == rq.first and x.hours == rq.hours
+                 and x.closed_on >= rq.day), None)
 
 
 def _weekly_now(store: Store, job: Job) -> int:
@@ -374,6 +395,10 @@ def _check_shifts(store: Store, act: Act, rq: Request) -> str | None:
         return f"{name_of_who(store, rq.sender)} no longer owns {org.name}."
     if not jobs.held(store, person=act.principal, org=rq.org):
         return f"you no longer work at {org.name}."
+    twin = _same_shift(store, rq)
+    if twin is not None:
+        return (f"this is the same {_h(rq.hours)} extra hours as {twin.id}, which you accepted on "
+                f"{date_text(twin.closed_on)}; a shift is paid once.")
     left = store.get("people", act.principal).hours_left
     if act.actor == act.principal:              # answering takes its own time too
         left -= REGISTRY["answer"].hours
@@ -499,7 +524,7 @@ def _check_staff_pay(store: Store, act: Act) -> str | None:
         return why
     weekly = _new_pay(store, act, job)
     if weekly is None:
-        return f"'{shown(act.args.get('weekly_pay'))}' is not an amount of money that can be paid."
+        return not_money(act.args.get('weekly_pay'), " that can be paid")
     name = store.get("people", job.person).name
     if store.has("obligations", job.wage_ob):
         wage = store.get("obligations", job.wage_ob)
@@ -746,3 +771,5 @@ for _spec in (
            "Leave a job.", 0.1, _check_quit, _do_quit, 170, who="employed"),
 ):
     register(_spec)
+for _op in ("offer_job", "dismiss"):
+    core.state_limits(_op, ('"text": "<optional words>"', f'"text": "<optional words, at most {TEXT_WORDS} words>"'))

@@ -164,7 +164,7 @@ def test_an_owners_work_for_the_shop_takes_its_hours_when_done_and_not_when_anot
     connections.make(s, "p3", s.get("instances", "as1"), "staff:org11", "free", 0, CAUSE)
     from townsim.town import seat_tools as ST
     got = ST.run_tool(s, s.get("instances", "as1"), "payroll_offer_extra_hours",
-                      {"to": s.get("people", staff).name, "hours": 2}, ST.Ctx(), 0)
+                      {"to": s.get("people", staff).name, "hours": 3}, ST.Ctx(), 0)   # not the same 2 hours again
     assert got.ok and len(s.all("returned")) == 3                          # the owner did the rota this week
     s.advance_day()
     while s.day % 7:

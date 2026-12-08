@@ -55,7 +55,8 @@ def test_only_who_controls_a_system_connects_it():
     assert out.msg.startswith("Not done: 'Marsh's Grocery ordering' is not one of your systems. Yours are: household")
     assert _do(s, "p16", "connect", system="household letters", scope="everything").msg == \
         "Not done: 'everything' is not \"read only\", \"weekly limit\" or \"free\"."
-    assert _do(s, "p16", "connect", system="household letters", scope="weekly limit").msg.startswith("Not done: 'None'")
+    assert _do(s, "p16", "connect", system="household letters", scope="weekly limit").msg == \
+        "Not done: no amount of money was given for a weekly limit."            # in a plain sentence (wave 3, S13)
     out = apply_act(s, Act("as1", "p16", "connect", {"system": "household account", "scope": "free"}), 2)
     assert out.beyond and active(s, "as1") == []
 

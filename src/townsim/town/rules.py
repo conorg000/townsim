@@ -560,6 +560,8 @@ def _register() -> None:
                _check_delete, _do_delete, 271),
     ):
         register(spec)
+    acts.state_limits("set_rule", ('"name": "<a name>"', f'"name": "<a name, at most {NAME_CHARS} characters; at most '
+                                                         f'{MAX_RULES} rules at once>"'))
 
 
 _register()

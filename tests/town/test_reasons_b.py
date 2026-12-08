@@ -239,12 +239,12 @@ def test_the_answer_form_lists_every_answer_the_open_requests_take():
     s = world()
     rq = _asked(s)
     form = next(f for f in acts.forms(s, OWNER) if f.startswith('{"op": "answer"'))
-    assert form == '{"op": "answer", "request": "<id>", "answer": "once" | "always" | "no", "note": "<optional words>"}'
+    assert form == '{"op": "answer", "request": "<id>", "answer": "once" | "always" | "no", "note": "<optional words, at most 80 words>"}'
     other = apply_act(s, Act("p1", "p1", "request", {"to": "Tara Russo", "text": "A hand on Saturday?", "amount": 0}), 0)
     assert other.ok, other.msg
     form = next(f for f in acts.forms(s, OWNER) if f.startswith('{"op": "answer"'))
     assert form == ('{"op": "answer", "request": "<id>", "answer": "accept" | "decline" | "once" | "always" | "no" '
-                    f'("once" | "always" | "no" for {rq.id}), "note": "<optional words>"}}')
+                    f'("once" | "always" | "no" for {rq.id}), "note": "<optional words, at most 80 words>"}}')
     plain = drawn()
     assert '"answer": "accept" | "decline"' in next(f for f in acts.forms(plain, "p3") if f.startswith('{"op": "answer"'))
 

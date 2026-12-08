@@ -246,7 +246,7 @@ def test_putting_money_by_names_move_money_and_a_rule_may_do_it_each_week(seed):
     assert out.msg == ("Not done: Money is moved between your household's account and its savings with move_money; a "
                        "standing payment goes to someone else."), out.msg
     out = do(s, who, "pay", to="savings", amount=20)
-    assert out.msg.endswith("with move_money; a payment goes to someone else."), out.msg
+    assert out.msg.endswith("with move_money; a payment goes to someone else. Nothing was paid."), out.msg
     out = do(s, who, "set_rule", name="put by", when={"weekday": clock.DAYS[clock.dow(s.day)]},
              do={"op": "move_money", "from": "household", "to": "savings", "amount": 20})
     assert out.ok, out.msg
@@ -262,6 +262,9 @@ def test_a_desk_has_no_page_and_a_letter_naming_its_signer_does_not_call_the_sig
     for d in s.all("desks"):
         org = s.get("orgs", d.org).name
         out = do(s, who, "read_page", of=org)
-        assert out.msg == f"Not done: {org} has no page; it is written to by letter.", out.msg
+        site = next((pg.url for pg in s.all("pages") if pg.kind == "prepared" and pg.title == org), None)
+        assert out.msg == (f"Not done: {org} is not a business in {s.place}; its website is {site} (look_up reads it), "
+                           f"and it is written to by letter." if site else
+                           f"Not done: {org} has no page; it is written to by letter."), out.msg
         out = do(s, who, "message", to=org, text=f"Dear {d.signer}, please write back.")
         assert out.ok and d.signer not in out.msg and "not anyone you know" not in out.msg, out.msg

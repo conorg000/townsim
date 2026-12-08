@@ -565,7 +565,7 @@ def _scope(act: Act) -> tuple[str | None, int, str]:
         return scope, 0, ""
     cents = to_cents(act.args.get("weekly_limit"))
     if cents is None:
-        return None, 0, f"'{acts.shown(act.args.get('weekly_limit'))}' is not an amount of money for a weekly limit."
+        return None, 0, acts.not_money(act.args.get('weekly_limit'), " for a weekly limit")
     return scope, cents, ""
 
 
@@ -629,7 +629,8 @@ ASKS_PLACE = "<, asks>"
 def _fill_asks(store: Store, pid: str) -> str:
     """With lane B, a connection takes what its grantor wants done with it, in their own words."""
     from townsim.town import lane_b
-    return ', "asks": "<what you want it to do with it, in your own words>"' if lane_b.installed(store) else ""
+    return (f', "asks": "<what you want it to do with it, in your own words, at most {ASK_WORDS} words>"'
+            if lane_b.installed(store) else "")
 
 
 def _schedule(store: Store, ob) -> str:

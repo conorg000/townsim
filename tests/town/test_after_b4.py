@@ -288,9 +288,9 @@ def test_a_delivery_that_falls_short_is_told_and_the_figures_show_ordered_agains
 def test_three_refusals_state_their_limit_or_their_fact():
     from townsim.town.acts import Act, apply_act
     s = _b()
-    long = " ".join(["word"] * 15)
+    long = " ".join(["word"] * 25)                  # wave 3, S5: a note holds 20 words with lane B
     out = apply_act(s, Act("p1", "p1", "pay", {"to": "Eric Reyes", "amount": 1, "note": long}), 0)
-    assert out.msg == "Not done: the note is at most 12 words; this one is 15."
+    assert out.msg == "Not done: the note is at most 20 words; this one is 25. Nothing was paid."
     out = apply_act(s, Act("p1", "p1", "write_notes", {"text": " ".join(["word"] * 2000)}), 1)
     assert out.msg.startswith("Not done: your notes are at most ") and out.msg.endswith("; these are 2000.")
     out = apply_act(s, Act("p1", "p1", "request", {"to": "Carlos Carter", "text": "The rent, please.", "amount": 5}), 2)

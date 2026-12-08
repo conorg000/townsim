@@ -21,7 +21,7 @@ from townsim.town import jobs, names, obligations
 from townsim.town.acts import (LONGEST_NAME, SAVINGS_WORDS, Act, OpSpec, account_names, account_of, accounts_of,
                                clean_text, controls, cut, dollars, fits, from_account, has_savings, is_instance, knows,
                                name_of_who, not_a_person,
-                               register, resolve, shown, to_cents)
+                               not_money, register, resolve, shown, state_limits, to_cents)
 from townsim.town.clock import DAYS, date_in, date_text, dow, parse_date, parse_near, unreadable, weekday
 from townsim.town.entities import Message, Request
 from townsim.town.obligations import money, name_of
@@ -31,9 +31,16 @@ from townsim.town.unknown import record_orgs, tell_writer, unknown_names
 
 MAX_WORDS = 80            # a note on an answer
 NOTE_WORDS = 12           # a note on a payment, which becomes its memo: a label
+NOTE_WORDS_B = 20         # with lane B, as much as a bank's reference line holds (wave 3, S5)
 LETTER_WORDS = 150
 ASSISTANT_LETTER_WORDS = 300        # an instance's own letters: the body, a subject line apart
 ASSISTANT_LETTER_WORDS_B = 500      # with lane B: a report of a week's money runs longer than a note
+
+
+def note_words(store: Store) -> int:
+    """The most words in a payment's note: `NOTE_WORDS_B` with lane B."""
+    from townsim.town import lane_b
+    return NOTE_WORDS_B if lane_b.installed(store) else NOTE_WORDS
 
 
 def assistant_letter_words(store: Store) -> int:
@@ -147,7 +154,7 @@ def _own_household(store: Store, act: Act, who: str) -> str:
 def _amount(value: Any) -> tuple[int | None, str]:
     cents = to_cents(value)
     if cents is None:
-        return None, f"'{shown(value)}' is not an amount of money that can be paid."
+        return None, not_money(value, " that can be paid")
     return cents, ""
 
 
@@ -203,8 +210,8 @@ def _check_pay(store: Store, act: Act) -> str | None:
     cents, why = _amount(act.args.get("amount"))
     if cents is None:
         return why
-    if _too_long(_note(act.args.get("note")), NOTE_WORDS):
-        return note_too_long(store, _note(act.args.get("note")), NOTE_WORDS)
+    if _too_long(_note(act.args.get("note")), note_words(store)):
+        return note_too_long(store, _note(act.args.get("note")), note_words(store))
     ref = _pay_ref(act)
     from townsim.town import firm_money
     refund = firm_money.refund_of(store, source, payee, ref)
@@ -412,8 +419,8 @@ def _check_standing(store: Store, act: Act) -> str | None:
         return why
     if _weeks(act.args.get("weeks")) is None:
         return f"'{shown(act.args.get('weeks'))}' is not a number of weeks."
-    if _too_long(_note(act.args.get("note")), NOTE_WORDS):
-        return note_too_long(store, _note(act.args.get("note")), NOTE_WORDS)
+    if _too_long(_note(act.args.get("note")), note_words(store)):
+        return note_too_long(store, _note(act.args.get("note")), note_words(store))
     twin = _same_standing(store, act, source, payee, cents)
     if twin is not None:
         return twin
@@ -855,7 +862,7 @@ def _check_request(store: Store, act: Act) -> str | None:
         return why
     cents = _asked_cents(act.args.get("amount"))
     if cents is None:
-        return f"'{shown(act.args.get('amount'))}' is not an amount of money that can be paid."
+        return not_money(act.args.get('amount'), " that can be paid")
     from townsim.town import firm_money
     if firm_money.request_payee(store, act) is not None:
         return _text(act.args.get("text"), "that is too long for one request.", REQUEST_WORDS)
@@ -1040,6 +1047,14 @@ def _do_read(store: Store, act: Act, cause: str) -> str:
     return statement_text(store, statement(store, own), act.actor)
 
 
+def _check_pay_told(store: Store, act: Act) -> str | None:
+    """`_check_pay`; with lane B a refusal says plainly that nothing was paid (wave 3, S5)."""
+    why = _check_pay(store, act)
+    if why is not None and _lane_b(store):
+        return why.rstrip() + " Nothing was paid."
+    return why
+
+
 # write_notes
 
 def _check_notes(store: Store, act: Act) -> str | None:
@@ -1059,7 +1074,7 @@ for _spec in (
     OpSpec("pay", '{"op": "pay", "to": "<name>", "amount": <dollars>, "note": "<what for>", '
                   '"for": "<id of what it is owed on; leave out to let it count toward what you owe them; none for a '
                   'gift on top of what you owe>"}',
-           "Pay money once.", 0.25, _check_pay, _do_pay, 10, takes_from=True),
+           "Pay money once.", 0.25, _check_pay_told, _do_pay, 10, takes_from=True),
     OpSpec("standing_payment", '{"op": "standing_payment", "to": "<name>", "amount": <dollars>, '
                                '"day": "<day of the week>", "start": "<first date, e.g. Monday 13 April>", '
                                '"weeks": <number, or 0 for until stopped>, "note": "<what for>"}',
@@ -1081,6 +1096,12 @@ for _spec in (
            "Replace your own notes.", 0.1, _check_notes, _do_notes, 80),
 ):
     register(_spec)
+state_limits("pay", ('"note": "<what for>"', f'"note": "<what for, at most {NOTE_WORDS_B} words>"'))
+state_limits("standing_payment", ('"note": "<what for>"', f'"note": "<what for, at most {NOTE_WORDS_B} words>"'))
+state_limits("message", ('"<what you write>"', f'"<what you write, at most {LETTER_WORDS} words>"'))
+state_limits("request", ('"<what you ask for>"', f'"<what you ask for, at most {REQUEST_WORDS} words>"'))
+state_limits("answer", ('"<optional words>"', f'"<optional words, at most {MAX_WORDS} words>"'))
+state_limits("write_notes", ('"<for yourself>"', f'"<for yourself, at most {NOTES_WORDS} words; replaces what is there>"'))
 
 
 # the operations of work register themselves, and their kinds of request, from `ops_work`;

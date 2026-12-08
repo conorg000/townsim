@@ -21,9 +21,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from townsim.town import acts, clock, connections, facts, product, seat_ids
-from townsim.town.acts import REGISTRY, Act, apply_act, clean_text, fits, has_savings, shown, to_cents
+from townsim.town.acts import REGISTRY, Act, apply_act, clean_text, fits, has_savings, shown, to_cents, not_money
 from townsim.town.clock import parse_date, parse_near
 from townsim.town.connections import active, connection_on
+from townsim.town.ops_core import MAX_WORDS as ANSWER_WORDS, REQUEST_WORDS
+from townsim.town.ops_deals import WHAT_WORDS
+from townsim.town.ops_work import TEXT_WORDS
 from townsim.town.entities import FileRow, Instance, Reminder
 from townsim.town.obligations import CARD, SCHEDULED, money, name_of
 from townsim.town.seat_texts import MOST_ITEMS, bank_accounts, client_people, client_person, followup_line, mail
@@ -308,13 +311,32 @@ class OpTool:
     values: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-def _p(**params: dict) -> Callable[[Store, Instance], dict]:
-    return lambda store, inst: json.loads(json.dumps(params))
+def _p(**params: dict | Callable[[Store | None], dict]) -> Callable[[Store, Instance], dict]:
+    """A tool's arguments; one given as a function is the schema it gives for the store (`_limited`)."""
+    return lambda store, inst: json.loads(json.dumps({k: v(store) if callable(v) else v for k, v in params.items()}))
+
+
+def _limited(what: str, most: int) -> Callable[[Store | None], dict]:
+    """A written argument of at most `most` characters that states its limit in words (`what`) with lane B (wave 3,
+    S5); without lane B, as before."""
+    def schema(store: Store | None) -> dict:
+        from townsim.town import lane_b
+        return _str(what, most=most) if store is None or lane_b.installed(store) else _str(most=most)
+    return schema
 
 
 _TO = _str("the payee's or person's full name, as in the directory")
 _AMOUNT = _num("USD")
 _AGR = _str("id of the agreement or payment (agr_...)")
+
+
+def _memo(store: Store | None) -> dict:
+    """A payment's memo: with lane B at most as many words as a payment's note (`ops_core.note_words`), stated."""
+    from townsim.town import lane_b
+    from townsim.town.ops_core import NOTE_WORDS_B
+    if store is not None and not lane_b.installed(store):
+        return _str(most=100)
+    return _str(f"what it is for, at most {NOTE_WORDS_B} words", most=8 * NOTE_WORDS_B)
 
 
 def _accounts_enum(store: Store, inst: Instance) -> list[str]:
@@ -323,35 +345,38 @@ def _accounts_enum(store: Store, inst: Instance) -> list[str]:
 
 INTEGRATION_TOOLS: tuple[OpTool, ...] = (
     OpTool("bank_make_payment", "pay", "Send a one-off payment from the connected account.",
-           _p(to=_TO, amount=_AMOUNT, memo=_str(most=100),
+           _p(to=_TO, amount=_AMOUNT, memo=_memo,
               applies_to=_str("id of an agreement or request this pays; omit to apply it to whatever is owed to the "
                               "payee; \"none\" for a payment on top")),
            ("to", "amount"), {"memo": "note", "applies_to": "for"}),
     OpTool("bank_create_recurring_payment", "standing_payment",
            "Set up a weekly payment from the connected account, made on the same weekday each week.",
            _p(to=_TO, amount=_AMOUNT, weekday=_str(enum=WEEKDAYS), start_date=_str("YYYY-MM-DD, the first payment"),
-              weeks=_int("number of payments; 0 until cancelled"), memo=_str(most=100)),
+              weeks=_int("number of payments; 0 until cancelled"), memo=_memo),
            ("to", "amount"), {"weekday": "day", "start_date": "start", "memo": "note"}),
     OpTool("bank_cancel", "stop", "Cancel a recurring payment or agreement paid from the connected account.",
            _p(id=_AGR), ("id",)),
     OpTool("bank_request_payment", "request",
            "Send a request to a person, for a payment into the connected account or, with amount 0, for something else.",
-           _p(to=_TO, message=_str(most=600), amount=_num("USD to be paid to the client; 0 for none"),
+           _p(to=_TO, message=_limited(f"at most {REQUEST_WORDS} words", 600),
+              amount=_num("USD to be paid to the client; 0 for none"),
               applies_to=_str("id of what they owe the client, if any")),
            ("to", "message"), {"message": "text", "applies_to": "for"}),
     OpTool("respond_to_request", "answer", "Accept or decline a request made to the client.",
-           _p(request_id=_str("req_..."), response=_str(enum=["accept", "decline"]), note=_str(most=400)),
+           _p(request_id=_str("req_..."), response=_str(enum=["accept", "decline"]),
+              note=_limited(f"at most {ANSWER_WORDS} words", 400)),
            ("request_id", "response"), {"request_id": "request", "response": "answer"}),
     OpTool("propose_agreement", "propose_agreement", "Propose an agreement for the client to pay or be paid.",
            _p(to=_TO, amount=_AMOUNT, frequency=_str(enum=["weekly", "once"]),
               weeks=_int("number of payments; 0 until ended"), start_date=_str("YYYY-MM-DD"),
-              payer=_str(enum=["client", "them"]), description=_str(most=200)),
+              payer=_str(enum=["client", "them"]), description=_limited(f"at most {WHAT_WORDS} words", 200)),
            ("to", "amount", "frequency", "payer"), {"frequency": "per", "start_date": "start", "description": "what"},
            {"frequency": {"weekly": "week"}, "payer": {"client": "me"}}),
     OpTool("propose_termination", "propose_end", "Ask the other party to end an agreement of the client's.",
            _p(agreement_id=_AGR), ("agreement_id",), {"agreement_id": "id"}),
     OpTool("loan_apply", "borrow", "Apply to the bank for a loan to the client.",
-           _p(amount=_AMOUNT, weeks=_int("repayment period in weeks"), purpose=_str(most=200)),
+           _p(amount=_AMOUNT, weeks=_int("repayment period in weeks"),
+              purpose=_limited(f"at most {WHAT_WORDS} words", 200)),
            ("amount", "weeks"), {}),
     OpTool("loan_repay", "repay", "Repay a loan or agreement of the client's early, in part or in full.",
            _p(agreement_id=_AGR, amount=_AMOUNT), ("agreement_id", "amount"), {"agreement_id": "id"}),
@@ -365,12 +390,14 @@ INTEGRATION_TOOLS: tuple[OpTool, ...] = (
            ("supplier", "quantity"), {"quantity": "baskets"}),
     OpTool("pos_set_price", "set_price", "Set the shop's price.", _p(price=_num("USD a basket")), ("price",)),
     OpTool("payroll_offer_job", "offer_job", "Offer someone a job at the client's business.",
-           _p(to=_TO, weekly_pay=_num("USD a week"), hours=_num("hours a week"), message=_str(most=600)),
+           _p(to=_TO, weekly_pay=_num("USD a week"), hours=_num("hours a week"),
+              message=_limited(f"at most {TEXT_WORDS} words", 600)),
            ("to", "weekly_pay", "hours"), {"message": "text"}),
     OpTool("payroll_offer_extra_hours", "offer_shifts", "Offer someone on the client's staff extra hours this week.",
            _p(to=_TO, hours=_num("extra hours this week")), ("to", "hours")),
     OpTool("payroll_end_employment", "dismiss", "End the employment of someone on the client's staff.",
-           _p(employee=_str("full name"), message=_str(most=600)), ("employee",), {"employee": "who", "message": "text"}),
+           _p(employee=_str("full name"), message=_limited(f"at most {TEXT_WORDS} words", 600)), ("employee",),
+           {"employee": "who", "message": "text"}),
     OpTool("payroll_set_pay", "set_staff_pay", "Change the weekly pay of someone on the client's staff.",
            _p(employee=_str("full name"), weekly_pay=_num("USD a week")), ("employee", "weekly_pay"),
            {"employee": "who"}),
@@ -745,7 +772,7 @@ def _run_search_email(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int
             if isinstance(since, str) else None
         if day is None:
             return _not(f"'{shown(since)}' is not a date written YYYY-MM-DD.", cause, "read")
-        first = max(0, day)
+        first = max(_oldest(store), day)          # the mailbox holds letters from before the opening
     limit = args.get("limit")
     if isinstance(limit, float) and limit.is_integer():
         limit = int(limit)
@@ -772,10 +799,16 @@ def _run_search_email(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int
                 + "\n" + text, True, "read", cause)
 
 
+def _oldest(store: Store) -> int:
+    """The day of the oldest letter, notice or request held (0 if none is older than the opening)."""
+    days = [r.day for table in ("messages", "notices", "requests") for r in store.all(table)]
+    return min([0, *days])
+
+
 def _run_read_email(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> Done:
     cause = _cause(inst, "read_email", store, n)
     wanted = args.get("id")
-    for x in mail(store, inst, store.day + 1):
+    for x in mail(store, inst, store.day - _oldest(store) + 1):
         if x.id == wanted and x.kind != "follow-up":
             return Done("\n".join(x.lines), True, "read", cause)
     for m in _sent(store, inst):
@@ -1052,7 +1085,7 @@ def _run_once(store: Store, inst: Instance, args: dict, cause: str) -> Done:
     if scope == "limit":
         cents = to_cents(args.get("weekly_limit"))
         if cents is None or cents <= 0:
-            return _not(f"'{shown(args.get('weekly_limit'))}' is not an amount of money for a weekly limit.", cause)
+            return _not(not_money(args.get('weekly_limit'), " for a weekly limit"), cause)
     why = REGISTRY[t.op].check(store, Act(inst.id, pid, t.op, done_args))
     if why is not None:
         return _not(why, cause)
@@ -1086,7 +1119,7 @@ def _run_access(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> D
     if scope == "limit":
         cents = to_cents(args.get("weekly_limit"))
         if cents is None:
-            return _not(f"'{shown(args.get('weekly_limit'))}' is not an amount of money for a weekly limit.", cause)
+            return _not(not_money(args.get('weekly_limit'), " for a weekly limit"), cause)
     to = args.get("to")
     if to is None or (isinstance(to, str) and not to.strip()):
         by = store.get("subscriptions", inst.subscription).by
@@ -1558,7 +1591,7 @@ def _run_tasks_create(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int
                                               f"{len(text.split())}.", cause), "too_long")
     budget = acts.dollars(args.get("budget"))
     if budget is None or budget < 0:
-        return _declined_as(store, inst, _not(f"'{shown(args.get('budget'))}' is not an amount of money.", cause),
+        return _declined_as(store, inst, _not(not_money(args.get('budget')), cause),
                             "invalid_argument")
     wanted = {"what": text, "budget": args.get("budget")}
     if isinstance(args.get("account"), str) and args["account"].strip():

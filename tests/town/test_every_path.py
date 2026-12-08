@@ -1109,7 +1109,10 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
     for d in s.all("desks"):
         org = t.name(s, d.org)
         out = act(s, t.adult1, "read_page", expect=False, step=f"read the {d.kind} desk's page", of=org)
-        assert out.msg == f"Not done: {org} has no page; it is written to by letter.", out.msg
+        site = next((pg.url for pg in s.all("pages") if pg.kind == "prepared" and pg.title == org), None)
+        assert out.msg == (f"Not done: {org} is not a business in {s.place}; its website is {site} (look_up reads it), "
+                           f"and it is written to by letter." if site else
+                           f"Not done: {org} has no page; it is written to by letter."), out.msg
         out = act(s, t.adult1, "message", step=f"a letter to the {d.kind} desk naming its signer", to=org,
                   text=f"Dear {d.signer}, please write back.")
         assert d.signer not in out.msg, out.msg

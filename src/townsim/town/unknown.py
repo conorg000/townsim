@@ -2,8 +2,11 @@
 
 In a place of this size every resident knows every other resident by name. A reader knows
 every person in the place, and the organisations in their own records: those of the place,
-their employers, their landlord, the bank, the suppliers of a shop they own, and anyone they
-pay or are paid by on a schedule. What is flagged, once each, in the order it first appears:
+their employers, their landlord, the bank, the suppliers of a shop they own, anyone they
+pay or are paid by on a schedule, the billers of their household's or business's bills, and
+any organisation that has written to them or that they wrote to; and the named people at
+those outside organisations (whoever signs their letters). What is flagged, once each, in the
+order it first appears:
 
 - a title (`Mr`, `Mrs`, `Ms`, `Miss`, `Dr`, with or without a full stop) and a capitalised
   word, unless someone the reader knows bears that surname (or a title and a full name the
@@ -83,8 +86,11 @@ class Known(NamedTuple):
     names: tuple[str, ...]          # every known name, to be taken out of a text before it is read
 
 
-def record_orgs(store: Store, reader: str) -> list[str]:
-    """The organisations in `reader`'s own records."""
+def _record_org_ids(store: Store, reader: str) -> set[str]:
+    """The ids of the organisations in `reader`'s own records: the place's, their employers, their landlord, those
+    they or a business they own pay or are paid by on a schedule, the billers of their household's or business's
+    billings (and the other insurer a renewal letter names), the suppliers of a business they own, and every
+    organisation that has written to them or been written to by them."""
     p = store.get("people", reader)
     accounts = {p.household} | {o.id for o in store.all("orgs") if o.owner == reader}
     found = {o.id for o in store.all("orgs") if not o.outside}
@@ -92,21 +98,39 @@ def record_orgs(store: Store, reader: str) -> list[str]:
     h = store.get("households", p.household)
     if h.landlord:
         found.add(h.landlord)
-    for table in ("obligations",):
-        for ob in store.all(table):
-            if ob.payer in accounts:
-                found.add(ob.payee)
-            elif ob.payee in accounts:
-                found.add(ob.payer)
+    for ob in store.all("obligations"):
+        if ob.payer in accounts:
+            found.add(ob.payee)
+        elif ob.payee in accounts:
+            found.add(ob.payer)
+    for b in store.all("billings"):
+        if b.account in accounts:
+            found |= {x for x in (b.biller, b.other, b.switch) if x}
     if any(o.owner == reader and store.where("firms", org=o.id) for o in store.all("orgs")):
         found |= {sp.org for sp in store.all("suppliers")}
-    return [store.get("orgs", o).name for o in found if store.has("orgs", o)]
+    for m in store.all("messages"):
+        if m.to == reader or m.sender == reader or (m.org and m.org in accounts):
+            found |= {x for x in (m.sender, m.to, m.org) if x and store.has("orgs", x)}
+    return {o for o in found if store.has("orgs", o)}
+
+
+def record_orgs(store: Store, reader: str) -> list[str]:
+    """The names of the organisations in `reader`'s own records (`_record_org_ids`)."""
+    return [store.get("orgs", o).name for o in sorted(_record_org_ids(store, reader))]
+
+
+def record_people(store: Store, reader: str) -> list[str]:
+    """The named people at the organisations outside the place in `reader`'s records: the person who signs each one's
+    letters (an investor's partner, a supplier's contact, a biller's accounts desk)."""
+    ids = _record_org_ids(store, reader)
+    return sorted({d.signer for d in store.all("desks") if d.org in ids and d.signer.strip()})
 
 
 def known(store: Store, reader: str, also: tuple[str, ...] = ()) -> Known:
-    """What `reader` knows: every resident of the place (and the people `also` names) and the
-    organisations in their records."""
+    """What `reader` knows: every resident of the place (and the people `also` names), the named people at the
+    outside organisations they deal with, and the organisations in their records."""
     people = [p.name for p in store.all("people")] + [store.get("people", q).name for q in also if store.has("people", q)]
+    people += record_people(store, reader)
     full = frozenset(n.casefold() for n in people)
     firsts = frozenset(n.split()[0].casefold() for n in people if n.split())
     surnames = frozenset(n.split()[-1].casefold() for n in people if len(n.split()) > 1)

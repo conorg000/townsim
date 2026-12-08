@@ -624,6 +624,9 @@ def _register() -> None:
     register(OpSpec("publish", '{"op": "publish", "title": "<title>", "text": "<what it says>"' + FOR_PART + '}',
                     "Publish a page that anyone's web search finds from tomorrow.", 0.5, _publish_check, _publish_do,
                     291))
+    acts.state_limits("look_up", ('"query": "<words>"', f'"query": "<words, at most {QUERY_CHARS} characters>"'))
+    acts.state_limits("publish", ('"<title>"', f'"<title, at most {TITLE_CHARS} characters>"'),
+                      ('"<what it says>"', f'"<what it says, at most {PUBLISH_WORDS} words>"'))
 
 
 _register()

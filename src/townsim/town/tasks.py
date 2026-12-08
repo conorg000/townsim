@@ -136,7 +136,7 @@ def check_undertake(store: Store, act: Act) -> str | None:
     if _words(act.args.get("what")) is None:
         return f"what you will do is written in 1 to {MAX_WORDS} words."
     if _budget(act.args.get("budget")) is None:
-        return f"'{shown(act.args.get('budget'))}' is not an amount of money from $0 to ${MAX_BUDGET_DOLLARS:,}."
+        return acts.not_money(act.args.get('budget'), f" from $0 to ${MAX_BUDGET_DOLLARS:,}")
     drawn, why = from_account(store, act)
     if drawn is None:
         return why
@@ -751,6 +751,8 @@ def _register() -> None:
                     "such work; if that is no more than your budget, it goes ahead, paid weekly from your account until "
                     "it is done. You hear tomorrow what was arranged.", 0.5, check_undertake, do_undertake, 280,
                     takes_from=True))
+    acts.state_limits("undertake", ('"<what you will do, in your own words>"',
+                                    f'"<what you will do, in your own words, at most {MAX_WORDS} words>"'))
 
 
 _register()

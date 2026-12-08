@@ -819,3 +819,5 @@ for _spec in (
            who="landlord"),
 ):
     register(_spec)
+core.state_limits("propose_agreement", ('"what": "<plain words>"', f'"what": "<plain words, at most {WHAT_WORDS} words>"'))
+core.state_limits("borrow", ('"purpose": "<what for>"', f'"purpose": "<what for, at most {WHAT_WORDS} words>"'))

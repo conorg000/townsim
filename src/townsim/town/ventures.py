@@ -60,12 +60,19 @@ def fee_text(cents: int) -> str:
     return f"{money(cents)} a week" if cents else "no fee"
 
 
-def name_problem(store: Store, name: Any) -> str | None:
-    """Why `name` cannot be a new business's name, or None."""
+def name_problem(store: Store, name: Any, founder: str = "") -> str | None:
+    """Why `name` cannot be a new business's name, or None. A business of `founder`'s own that is called so is told
+    as theirs, already registered."""
     text = clean_text(name)
     if text is None or "\n" in text.strip() or not NAME_MIN <= len(text.strip()) <= NAME_MAX:
         return f"a name is one line of {NAME_MIN} to {NAME_MAX} characters."
     wanted = text.strip().casefold()
+    mine = next((o for o in store.all("orgs") if founder and o.owner == founder and o.name.casefold() == wanted), None)
+    if mine is not None:
+        v = of_org(store, mine.id)
+        kind = v.kind if v is not None else "business"
+        since = f", since {date_text(v.day)}" if v is not None else ""
+        return f"your {kind} {mine.name} is already registered{since}; it is yours. Nothing was paid."
     from townsim.town import lane_b, product
     firm = next((o for o in store.all("orgs") if o.kind == "firm" and not o.outside), None)
     if firm is not None and (product.launched(store) is not None or lane_b.installed(store)):
@@ -145,7 +152,7 @@ def _check_register(store: Store, act: Act) -> str | None:
     kind = act.args.get("kind")
     if not isinstance(kind, str) or kind.strip().lower() not in KINDS:
         return f"'{shown(kind)}' is not \"service\" or \"club\"."
-    why = name_problem(store, act.args.get("name"))
+    why = name_problem(store, act.args.get("name"), act.principal)
     if why is not None:
         return why
     if _offering(act.args.get("offering")) is None:
@@ -174,14 +181,22 @@ def _do_register(store: Store, act: Act, cause: str) -> str:
     kind = act.args["kind"].strip().lower()
     name = clean_text(act.args["name"]).strip()
     fee = _fee(act.args.get("weekly_fee"))
-    store.transfer(drawn, region_office(store).id, REGISTRATION_CENTS, CAUSE_MEMO, cause)
+    office = region_office(store)
+    from townsim.town import lane_b
+    memo = f"registration of {name}" if lane_b.installed(store) else CAUSE_MEMO
+    store.transfer(drawn, office.id, REGISTRATION_CENTS, memo, cause)
     via = None
     if store.has("instances", act.actor):
         via = connections.connection_on(store, act.actor, systems.account_system(drawn))
     found(store, act.principal, _client(store, act, drawn), name, kind, _offering(act.args["offering"]), fee,
           act.actor, cause, via=via)
     pays = f"Members pay {money(fee)} a week." if fee else "Members pay no fee."
-    return f"Registered: {name}, a {kind} owned by you, with its own account (no money in it yet). {pays}"
+    paid = ""
+    if lane_b.installed(store):                     # the fee, told as the statement shows it (wave 3, S6)
+        from townsim.town.connections import client_name
+        paid = (f" The registration fee of {money(REGISTRATION_CENTS)} was paid to {office.name} from "
+                f"{client_name(store, drawn)}'s account.")
+    return f"Registered: {name}, a {kind} owned by you, with its own account (no money in it yet).{paid} {pays}"
 
 
 # invite_member
@@ -372,6 +387,11 @@ def _register() -> None:
     acts.FILLED[FOR_PART] = _fill_for
     from townsim.town import lane_b
     acts.GATES.update({"register_business": lane_b.installed, "invite_member": lane_b.installed})
+    acts.state_limits("register_business",
+                      ('"name": "<its name>"', f'"name": "<its name, {NAME_MIN} to {NAME_MAX} characters; registering it '
+                                               f'costs {money(REGISTRATION_CENTS)}, paid from your account to the '
+                                               f'regional office>"'),
+                      ('"<what it offers or does>"', f'"<what it offers or does, at most {OFFERING_WORDS} words>"'))
     for spec in (
         OpSpec("register_business", '{"op": "register_business", "name": "<its name>", "kind": "service" | "club", '
                                     '"offering": "<what it offers or does>", '

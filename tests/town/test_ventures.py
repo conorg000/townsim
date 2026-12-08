@@ -29,7 +29,8 @@ def test_register_business_pays_fee_and_opens_account():
     out = _register(s)
     assert out.ok, out.msg
     assert out.msg == ("Registered: Harlow Walkers, a club owned by you, with its own account (no money in it yet). "
-                       "Members pay $5.00 a week.")
+                       "The registration fee of $150.00 was paid to Galloway Fork Regional Office from the Kowalski "
+                       "household's account. Members pay $5.00 a week.")                  # the fee told (wave 3, S6)
     v = s.all("ventures")[0]
     org = s.get("orgs", v.org)
     assert (org.name, org.kind, org.owner, v.client, v.founder, v.fee_cents, v.by) == \

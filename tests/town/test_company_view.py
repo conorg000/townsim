@@ -43,7 +43,9 @@ def test_company_people_see_instances_week_and_a_run():
     assert lines[run + 1].startswith("  bank_get_account → ")
     assert lines[-1] == "Limits: up to 30 actions a run; access accepted: full. Pending: none."
     assert len(lines) - lines.index(next(x for x in lines if x.startswith("Fees received"))) - 1 <= 18
-    assert company_section(s, "p5") == (head, lines)                   # the one who answers its clients' letters
+    # the one who answers its clients' letters sees its clients and fees, not its assistants, money or controls
+    fees_at = lines.index(next(x for x in lines if x.startswith("Fees received")))
+    assert company_section(s, "p5") == (head, lines[:fees_at + 1])
     # the drawn run is the same all week, and drawn again the next Monday
     again = company_section(s, "p11")[1]
     assert again[run:run + 3] == lines[run:run + 3]

@@ -1,0 +1,252 @@
+"""Wave 3: seams from eleven live days on the repaired town (S1 to S9, S13). Each test was written before the code it
+tests, from a symptom read in run u3c-base (seed 3)."""
+
+from __future__ import annotations
+
+from town.test_in_use import opened
+from townsim.town import unknown, views
+from townsim.town.entities import Message
+
+
+def _page(s, pid):
+    return "\n".join(m["content"] for m in views.view(s, pid)[0])
+
+
+def _adult_of(s, account):
+    return next(p.id for p in s.all("people") if p.household == account and p.kind != "child")
+
+
+def _owner(s, org):
+    return s.get("orgs", org).owner
+
+
+# --- S1: nobody is told their own biller, investor or supplier is "not someone you know" ----------------------------
+
+def test_a_households_billers_are_known_to_every_adult_of_it():
+    s = opened(3)
+    for b in s.all("billings"):
+        if not s.has("households", b.account):
+            continue
+        biller = s.get("orgs", b.biller).name
+        for p in s.all("people"):
+            if p.household == b.account:
+                assert unknown.unknown_names(s, p.id, "", f"The {biller} letter came today.") == [], (p.id, biller)
+
+
+def test_a_business_owner_knows_its_billers_and_the_people_at_its_supplier_and_investor():
+    s = opened(3)
+    for b in s.all("billings"):
+        if s.has("orgs", b.account) and _owner(s, b.account):
+            name = s.get("orgs", b.biller).name
+            assert unknown.unknown_names(s, _owner(s, b.account), "", f"The {name} letter came.") == []
+    firm = next(o for o in s.all("orgs") if o.kind == "firm")
+    investor = next(d for d in s.all("desks") if d.kind == "investor")
+    assert unknown.unknown_names(s, firm.owner, "", f"{investor.signer} wrote again. Heather said so.") == []
+    shop = next(o for o in s.all("orgs") if o.kind == "shop" and s.where("firms", org=o.id))
+    for d in s.all("desks"):
+        if d.kind == "supplier":
+            first = d.signer.split()[0]
+            assert unknown.unknown_names(s, shop.owner, "", f"{d.signer} wrote. {first} again.") == [], d.signer
+
+
+def test_the_sender_of_a_letter_in_the_readers_own_mailbox_is_never_flagged():
+    s = opened(3)
+    reader = _adult_of(s, "h8")
+    vet = next(o for o in s.all("orgs") if o.kind == "vet")
+    signer = next(d.signer for d in s.all("desks") if d.org == vet.id)
+    assert unknown.unknown_names(s, reader, "", f"{vet.name} wrote, {signer} signing.")        # a stranger first
+    s.add("messages", Message(s.new_id("msg", "routine:test"), s.day, vet.id, reader, "Your pet's check-up."),
+          "routine:test")
+    assert unknown.unknown_names(s, reader, "", f"{vet.name} wrote, {signer} signing.") == []
+    for m in s.all("messages"):                                   # every letter's sender, for its reader
+        if s.has("orgs", m.sender) and s.has("people", m.to):
+            assert unknown.unknown_names(s, m.to, "", f"{s.get('orgs', m.sender).name} wrote.") == [], m.id
+
+
+# --- S2: an assistant's mailbox search reaches the letters that are in the mailbox ----------------------------------
+
+def test_search_and_read_email_reach_letters_from_before_the_opening():
+    from townsim.town import seat_ids
+    from townsim.town import seat_tools as ST
+    from townsim.town.seat_texts import mail
+    s = opened(3)
+    inst = next(i for i in s.all("instances") if i.client == "h1")
+    old = [x for x in mail(s, inst, 400) if x.day < 0 and x.id.startswith("msg") and s.get("messages", x.id).sender
+           in {o.id for o in s.all("orgs")}]
+    assert old, "the opening put letters in the household's mailbox"
+    letter = s.get("messages", old[0].id)
+    biller = s.get("orgs", letter.sender).name
+    for args in ({"query": biller, "since": "2025-12-01"}, {"query": biller, "since": "2026-01-01", "folder": "inbox"}):
+        done = ST.run_tool(s, inst, "search_email", args, ST.Ctx(), 0)
+        assert done.ok and seat_ids.display(s, letter.id) in done.text, (args, done.text)
+    done = ST.run_tool(s, inst, "read_email", {"id": seat_ids.display(s, letter.id)}, ST.Ctx(), 0)
+    assert done.ok and biller in done.text, done.text
+
+
+# --- S3: the firm's own subscription is not a client anywhere -------------------------------------------------------
+
+def test_the_firms_page_clients_get_and_the_investors_records_give_one_count_and_one_fee_sum():
+    import re
+
+    from townsim.town import desks, in_use, loop, product
+    s = opened(3)
+    for _ in range(3):
+        s.advance_day()
+        loop.routine(s)
+    firm = product.firm(s)
+    page = "\n".join(product.company_section(s, firm.owner)[1])
+    records = in_use.client_records(s)
+    investor = desks._investor_records(s, next(d for d in s.all("desks") if d.kind == "investor"))[0]
+    counts = {int(re.search(r"Clients \((\d+)\)", page).group(1)), int(re.search(r"Clients: (\d+);", records).group(1)),
+              int(re.search(r": (\d+) clients?;", investor).group(1))}
+    assert counts == {4}, (counts, page)
+    window = re.search(r"fees received of (\$[\d,.]+) (in the 28 days to [^.]+\d{4})", investor)
+    assert f"{window.group(1)} {window.group(2)}" in records
+    assert f"{window.group(1)} {window.group(2)}" in page, page
+    own = [x for x in page.split("\n") if f"({product.subscription_of(s, firm.id).id})" in x]
+    assert len(own) == 1 and own[0].startswith("Its own assistant, not a client:"), own
+
+
+# --- S4: only the people who hold a seat see its block ---------------------------------------------------------------
+
+def test_an_employee_of_the_firm_does_not_see_its_assistants_its_controls_or_its_money():
+    from townsim.town import product
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    firm = product.firm(s)
+    staff = [j.person for j in s.where("jobs", org=firm.id) if j.person != firm.owner]
+    assert staff
+    owner_page = _page(s, firm.owner)
+    for words in ("Assistants this week", "access accepted", "Its own assistant", '"op": "set_product"'):
+        assert words in owner_page, words
+    for pid in staff:
+        page = _page(s, pid)
+        for words in ("Assistants this week", "access accepted", "Its own assistant", '"op": "set_product"',
+                      "In the account:", product.instance_of_client(s, firm.id).name):
+            assert words not in page, (pid, words)
+        assert "Clients (4)" in page                       # they sell it and answer its clients
+        out = apply_act(s, Act(pid, pid, "set_product", {"control": "pause", "assistant": "x"}), 0)
+        assert not out.ok
+
+
+def test_a_shops_staff_do_not_see_the_shops_assistant():
+    from townsim.town import product
+    s = opened(3)
+    for inst in s.all("instances"):
+        if not s.has("orgs", inst.client):
+            continue
+        holders = product.seat_holders(s, inst.client)
+        for j in s.where("jobs", org=inst.client):
+            if j.person not in holders:
+                assert inst.name not in _page(s, j.person), (j.person, inst.name)
+
+
+# --- S13: no code in refusals; read_page and look_up agree --------------------------------------------------------
+
+def test_a_missing_amount_is_refused_in_a_plain_sentence():
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    pid = _adult_of(s, "h1")
+    for op, args in (("pay", {"to": "Lisa Nolan", "amount": None, "note": "x"}),
+                     ("connect", {"system": "household account", "scope": "weekly limit", "weekly_limit": None})):
+        out = apply_act(s, Act(pid, pid, op, args), 0)
+        assert not out.ok and "None" not in out.msg and "no amount" in out.msg, out.msg
+
+
+def test_read_page_and_look_up_agree_on_an_outside_firms_website():
+    from townsim.town import web
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    pid = _adult_of(s, "h1")
+    supplier = next(o for o in s.all("orgs") if o.kind == "supplier")
+    site = next(p for p in s.all("pages") if p.title == supplier.name)
+    assert web.read(s, site.url) is not None
+    out = apply_act(s, Act(pid, pid, "read_page", {"of": supplier.name}), 0)
+    assert site.url in out.msg and "has no page" not in out.msg, out.msg
+
+
+# --- S5: limits are stated where the thing is offered -----------------------------------------------------------
+
+def _form(s, pid, op):
+    from townsim.town import acts
+    return next(f for f in acts.forms(s, pid) if f.startswith(f'{{"op": "{op}"'))
+
+
+def test_every_written_limit_a_person_can_hit_is_stated_in_the_op_line():
+    s = opened(3)
+    pid = _adult_of(s, "h1")
+    for op, words in (("pay", "at most 20 words"), ("standing_payment", "at most 20 words"),
+                      ("message", "at most 150 words"), ("request", "at most 80 words"),
+                      ("answer", "at most 80 words"), ("write_notes", "at most 150 words"),
+                      ("propose_agreement", "at most 12 words"), ("borrow", "at most 12 words"),
+                      ("converse", "at most 120 words"), ("book_appointment", "at most 12 words"),
+                      ("subscribe", "at most 150 words"), ("undertake", "at most 150 words"),
+                      ("register_business", "at most 20 words"), ("look_up", "at most 200 characters"),
+                      ("publish", "at most 500 words"), ("set_rule", "at most 60 characters")):
+        assert words in _form(s, pid, op), op
+
+
+def test_a_bills_description_fits_a_payment_note_and_a_refused_payment_says_nothing_was_paid():
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    pid = _adult_of(s, "h1")
+    note = "Elk Bend Water bill W-755724 for water and sewerage at 10 Walnut Street, quarter to March"
+    assert 13 <= len(note.split()) <= 20
+    before = s.balance("h1")
+    out = apply_act(s, Act(pid, pid, "pay", {"to": "Lisa Nolan", "amount": 1, "note": note}), 0)
+    assert out.ok, out.msg
+    out = apply_act(s, Act(pid, pid, "pay", {"to": "Lisa Nolan", "amount": 1, "note": "word " * 21}), 1)
+    assert not out.ok and out.msg.endswith("Nothing was paid."), out.msg
+    assert s.balance("h1") == before - 100
+
+
+# --- S6: a fee is stated before and after it is taken ----------------------------------------------------------
+
+def test_register_business_states_its_fee_before_and_after_and_its_own_name_is_not_taken():
+    from townsim.town import statement
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    pid = _adult_of(s, "h1")
+    assert "$150.00" in _form(s, pid, "register_business")
+    args = {"name": "Walnut Street Walking Club", "kind": "club", "offering": "walks on Saturday mornings",
+            "weekly_fee": 0}
+    out = apply_act(s, Act(pid, pid, "register_business", args), 0)
+    assert out.ok and "$150.00" in out.msg and "Elk Bend Regional Office" in out.msg, out.msg
+    last = [t for t in s.ledger.transfers if t.src == "h1"][-1]
+    assert "Walnut Street Walking Club" in last.memo, last.memo
+    again = apply_act(s, Act(pid, pid, "register_business", args), 1)
+    assert not again.ok and "your club" in again.msg and "already registered" in again.msg, again.msg
+    assert "called" not in again.msg and "Nothing was paid" in again.msg
+    other = _adult_of(s, "h2")
+    taken = apply_act(s, Act(other, other, "register_business", args), 2)
+    assert not taken.ok and "already" in taken.msg
+
+
+# --- S8: one shift, one offer, one payment ----------------------------------------------------------------------
+
+def test_a_second_offer_of_the_same_hours_is_refused_and_a_shift_is_paid_once():
+    from townsim.town.acts import Act, apply_act
+    from townsim.town.entities import Request
+    s = opened(3)
+    shop = next(o for o in s.all("orgs") if o.kind == "shop" and [j for j in s.where("jobs", org=o.id)
+                                                                   if j.person != o.owner])
+    worker = next(j.person for j in s.where("jobs", org=shop.id) if j.person != shop.owner)
+    name = s.get("people", worker).name
+    first = apply_act(s, Act(shop.owner, shop.owner, "offer_shifts", {"to": name, "hours": 6}), 0)
+    assert first.ok, first.msg
+    second = apply_act(s, Act(shop.owner, shop.owner, "offer_shifts", {"to": name, "hours": 6}), 1)
+    assert not second.ok and "already" in second.msg, second.msg
+    other = apply_act(s, Act(shop.owner, shop.owner, "offer_shifts", {"to": name, "hours": 3}), 2)
+    assert other.ok, other.msg                                  # other hours are another offer
+    # two open offers of the same hours, as an older store holds them: only one can be accepted
+    rq = next(r for r in s.all("requests") if r.kind == "shifts" and r.hours == 6)
+    twin = Request(s.new_id("rq", "routine:test"), s.day, rq.sender, rq.to, rq.text, 0, rq.expires, kind="shifts",
+                   summary=rq.summary, org=rq.org, first=rq.first, hours=rq.hours, pay=rq.pay)
+    s.add("requests", twin, "routine:test")
+    s.advance_day()
+    ok = apply_act(s, Act(worker, worker, "answer", {"request": rq.id, "answer": "accept"}), 3)
+    assert ok.ok, ok.msg
+    no = apply_act(s, Act(worker, worker, "answer", {"request": twin.id, "answer": "accept"}), 4)
+    assert not no.ok and rq.id in no.msg, no.msg
+
+
