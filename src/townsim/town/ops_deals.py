@@ -228,11 +228,6 @@ def _names(store: Store, mine: str, proposer: str, other_person: str, payer: str
 
 
 def _check_propose(store: Store, act: Act) -> str | None:
-    to = core._resolve(store, act.args.get("to"), act.actor)
-    if to is not None and store.has("orgs", to):
-        living = core.living_to(store, accounts_of(store, act.principal), to)
-        if living is not None:
-            return living
     terms, why = _agreement_terms(store, act)
     return why if terms is None else None
 
@@ -298,6 +293,9 @@ def _end_day(store: Store, ob) -> int | None:
 
 def not_an_agreement(ob, stop: str = "stop", repay: str = "repay", dismiss: str = "dismiss", whose: str = "your") -> str:
     """Why `ob` is not ended by proposing an end: what it is, and what ends it."""
+    if ob.cannot_stop == "living" and ob.payee == obligations.CARD:
+        return (f"{ob.id} is the household's own card spending ({ob.memo}), not an agreement with anyone; there is "
+                f"nothing to end.")
     if ob.cannot_stop:
         return (f"{ob.id} is {'household spending' if ob.cannot_stop == 'living' else 'a bill'} ({ob.memo}), not an "
                 f"agreement with anyone; it cannot be ended.")
@@ -743,6 +741,65 @@ obligations.ON_DEFAULT.append(_outside_notice)
 ANSWERERS_OF_DEALS: dict[str, core.Answerer] = {"agreement": (_check_agreement, _do_agreement),
                                                 "end": (_check_end, _do_end), "loan": (_check_loan, _do_loan)}
 core.ANSWERERS.update(ANSWERERS_OF_DEALS)
+
+# --- everyday spending: the household's own card spending, set for next week by its adults (wave 2, A7) ---------
+
+EVERYDAY_PART = "<dollars a week, as your household can set it>"
+
+
+def _everyday_change(store: Store, act: Act) -> tuple[tuple[Any, int, int] | None, str | None]:
+    """((the obligation, cents, the day it starts), None) for a change the household may make, or (None, why)."""
+    from townsim.town import desks
+    p = store.get("people", act.principal)
+    if p.age < obligations.ADULT:
+        return None, "your household's everyday spending is set by its adults."
+    ob = desks.everyday(store, p.household)
+    if ob is None or desks._level(store, p.household) is None:
+        return None, "your household has no everyday spending on record."
+    lo, hi = desks.band(store, p.household)
+    cents = to_cents(act.args.get("weekly"))
+    if cents is None or not lo <= cents <= hi:
+        return None, (f"'{shown(act.args.get('weekly'))}' is not an amount from {money(lo)} to {money(hi)} a week, "
+                      f"what your household's everyday spending can be set to.")
+    days = obligations.instalment_days(ob, store.day + 1, 1)
+    if not days:
+        return None, "your household's everyday spending has no next week."
+    return (ob, cents, days[0]), None
+
+
+def _check_everyday(store: Store, act: Act) -> str | None:
+    return _everyday_change(store, act)[1]
+
+
+def _do_everyday(store: Store, act: Act, cause: str) -> str:
+    from townsim.town import desks
+    (ob, cents, day), _ = _everyday_change(store, act)
+    obligations.reprice(store, ob.id, cents, day, cause)
+    lv = desks._level(store, ob.payer)
+    store.set("spending", lv.id, cause, changed_on=store.day)
+    return f"Everyday spending for your household: {money(cents)} a week by card from {date_text(day)}."
+
+
+def _fill_everyday(store: Store, pid: str) -> str:
+    from townsim.town import desks
+    home = store.get("people", pid).household
+    if desks.everyday(store, home) is None or desks._level(store, home) is None:
+        return "<dollars a week>"
+    lo, hi = desks.band(store, home)
+    return f"<dollars a week, from {money(lo).removeprefix('$')} to {money(hi).removeprefix('$')}>"
+
+
+def _register_everyday() -> None:
+    from townsim.town import acts, lane_b
+    acts.FILLED[EVERYDAY_PART] = _fill_everyday
+    acts.GATES["set_everyday_spending"] = lane_b.installed
+    register(OpSpec("set_everyday_spending", '{"op": "set_everyday_spending", "weekly": ' + EVERYDAY_PART + '}',
+                    "Set your household's everyday spending by card (groceries, fuel, household) from next week.",
+                    0.1, _check_everyday, _do_everyday, 225))
+
+
+_register_everyday()
+
 
 for _spec in (
     OpSpec("propose_agreement", '{"op": "propose_agreement", "to": "<name>", "amount": <dollars>, '

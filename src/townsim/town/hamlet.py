@@ -140,14 +140,16 @@ def _repair(store: Store, e: Event, cause: str) -> str | None:
         return None
     payer = store.get("people", lord).household if lord and store.has("people", lord) else \
         lord if lord and store.has("households", lord) else h.id
-    spending = [o for o in store.where("obligations", payer=payer) if o.memo == "regular spending"] or \
-        [o for o in store.where("obligations", payer=h.id) if o.memo == "regular spending"]
+    spending = [o for o in store.where("obligations", payer=payer) if o.cannot_stop == "living"] or \
+        [o for o in store.where("obligations", payer=h.id) if o.cannot_stop == "living"]
     if not spending:                     # nowhere it has ever bought from: nothing to bill
         return None
+    # the shops and services beyond the place do the repair, also once everyday spending is card spending (lane B)
+    market = next((o.id for o in store.all("orgs") if o.kind == "market"), spending[-1].payee)
     due = store.day + REPAIR_DAYS
     where = h.street or "the house"
     memo = "repair to the house" if payer == h.id else f"repair to the {thing} at {where}"
-    obligations.create(store, kind="bill", payer=payer, payee=spending[-1].payee, cents=e.amount, first=due,
+    obligations.create(store, kind="bill", payer=payer, payee=market, cents=e.amount, first=due,
                        memo=memo, ends="both", made_by="routine", cause=cause, cannot_stop="work")
     if payer == h.id:
         _tell(store, _adults(store, h.id), f"The {thing if e.what else 'house'} needs a repair costing "

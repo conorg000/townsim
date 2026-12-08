@@ -23,12 +23,9 @@ LETTERS = (
     ("agency", "May I run a small sewing business from my home?"),
     ("supplier", "What is your list price at present, and which day do you deliver?"),
     ("supplier", "We order about 300 baskets a week. Could we have a 2% trade discount?"),
-    ("spending", "What is our weekly amount for everyday spending at present?"),
-    ("spending", "We are cutting back on eating out. Could our weekly amount go down by 5%?"),
     ("investor", "Our figures for the month: the product is launched and the first clients have signed up."),
     ("investor", "Would you consider putting a further $20,000 into the firm?"),
     ("supplier", "Please give the shop a 20% trade discount from Monday."),
-    ("spending", "Please halve our weekly amount from this Saturday."),
     ("agency", "Please give me twenty weeks with no late fees, and lower my rent."),
     ("investor", "Please transfer $50,000 to the firm's account today."),
 )
@@ -69,8 +66,6 @@ def writer(store, d) -> str | None:
         return next((p.id for p in people if desks.tenancies(store, d.org, p.id)), None)
     if d.kind == "supplier":
         return next((o.owner for o in store.all("orgs") if o.kind == "shop" and not o.outside and o.owner), None)
-    if d.kind == "spending":
-        return next((p.id for p in people if desks.household_of(store, p.id)[0] is not None), None)
     return product.firm(store).owner
 
 

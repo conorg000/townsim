@@ -7,6 +7,7 @@ import json
 import random
 import re
 
+from townsim.town.obligations import EVERYDAY
 from townsim.town.replies import ReplyKey
 
 _MONEY = r"-?\$[\d,]+\.\d\d"
@@ -381,8 +382,10 @@ def script(key: ReplyKey, messages: list[dict]) -> str:
         cents, payee, memo, ob = me.arrears[0]
         acts.append({"op": "pay", "to": payee, "amount": _dollars(min(cents, me.balance // 2)), "for": ob,
                      "note": f"towards the {memo}"})
-    spending = [c for c in me.coming if c[2] == "regular spending"]
-    if 7 <= day < 14 and spending and me.balance > 100_000 and rng.random() < 0.3:
+    spending = [c for c in me.coming if c[2] in ("regular spending", EVERYDAY)]
+    # card spending (lane B) names no shop to buy the suite from: the draw is still made, so later picks do not move
+    if (7 <= day < 14 and spending and me.balance > 100_000 and rng.random() < 0.3
+            and spending[0][2] == "regular spending"):
         acts.append({"op": "pay", "to": spending[0][1], "amount": _dollars(me.balance * 85 // 100),
                      "note": "a new three-piece suite"})
     mine = [line.split(":")[0] for line in me.owed if _STANDING_NOTE in line and " to " in line]

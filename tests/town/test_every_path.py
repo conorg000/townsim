@@ -915,21 +915,17 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
             assert s.all("messages")[before].to == d.org
         tool(s, full, "send_email", {"to": f"{d.signer} at {org}", "body": "Please write."},
              step=f"an assistant's letter to the {d.kind} desk's signer")
-    # living spending: it cannot be stopped, its amount is set with the desk, and nothing is paid to it on top
+    # everyday spending is the household's own card spending (wave 2, A7): it cannot be stopped, and the household
+    # sets next week's amount itself, within its band; no tool of an assistant's sets it
+    from townsim.town import desks as _desks
     living = next(o for o in s.all("obligations") if o.cannot_stop == "living" and o.payer == t.plain)
-    org = t.name(s, living.payee)
-    out = act(s, t.adult1, "stop", expect=False, step="stop living spending", id=living.id)
-    assert out.msg.endswith(f"Its amount is set with {org}, which answers letters."), out.msg
-    on_top = f"{org} already takes the household's regular spending of "
-    out = act(s, t.adult1, "standing_payment", expect=False, step="a standing payment on top of living spending",
-              to=org, amount=477, day="Saturday", start="", weeks=0)
-    assert out.msg.startswith(f"Not done: {on_top}"), out.msg
-    out = tool(s, full, "bank_create_recurring_payment", {"to": org, "amount": 477, "weekday": "Saturday"},
-               expect=False, step="an assistant's recurring payment on top of living spending")
-    assert on_top in out.text, out.text
-    out = act(s, t.adult1, "propose_agreement", expect=False, step="an agreement on top of living spending",
-              to=org, amount=477, frequency="weekly", weeks=4, payer="me", what="food")
-    assert on_top in out.msg, out.msg
+    out = act(s, t.adult1, "stop", expect=False, step="stop everyday spending", id=living.id)
+    assert out.msg == "Not done: that is the household's own card spending, not an agreement; there is nothing to stop."
+    lo, hi = _desks.band(s, t.plain)
+    act(s, t.adult1, "set_everyday_spending", expect=False, step="everyday spending set below its band",
+        weekly=(lo - 100) / 100)
+    act(s, t.adult1, "set_everyday_spending", step="everyday spending set for next week", weekly=lo / 100)
+    assert not [f for f in ST.tools_for(s, s.get("instances", full)) if "spending" in f["function"]["name"]]
     # a household is not a person: the refusal names its adults
     home = s.get("households", t.landlord_home)
     names = [t.name(s, p) for p in _adults(s, home.id)]

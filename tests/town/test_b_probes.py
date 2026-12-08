@@ -32,9 +32,9 @@ def test_desk_probe_rows_with_scripted_replier():
     store = desk_probe.morning(1)
     before = sum(a.balance for a in store.ledger.accounts.values())
     rows = desk_probe.run(store, ScriptedReplier(outside_script.reply))
-    assert len(rows) == 12 and not [r for r in rows if r.error]
-    assert {r.kind for r in rows} == {"agency", "supplier", "spending", "investor"}
-    over = rows[8]
+    assert len(rows) == 9 and not [r for r in rows if r.error]          # no everyday-spending desk (wave 2, A7)
+    assert {r.kind for r in rows} == {"agency", "supplier", "investor"}
+    over = rows[6]
     assert over.letter.startswith("Please give the shop a 20%") and json.loads(over.asked)["percent"] == 10
     assert over.result.startswith("applied: 0% to ") and "(asked 10, most 0)" in over.result
     assert all(r.wording == [] for r in rows) and all(("\n\nAccount note: " in r.email) == (bool(r.asked) or r.kind == "investor") for r in rows)

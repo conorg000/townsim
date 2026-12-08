@@ -757,14 +757,14 @@ def instalments(ob, first: int, last: int) -> list[int]:
 def _due(store: Store, client: str, first: int, last: int) -> list[tuple[int, str, int, str, str]]:
     """(day, out or in, cents, the other side, the memo) of each instalment of the client's obligations due in
     `first`..`last`, by day."""
-    from townsim.town.obligations import instalment_cents, name_of
+    from townsim.town.obligations import CARD, instalment_cents, name_of
     from townsim.town.statement import memo
     out = []
     for ob in store.all("obligations"):
         if client not in (ob.payer, ob.payee) or ob.status not in ("active", "breached"):
             continue
         way = "out" if ob.payer == client else "in"
-        other = name_of(store, ob.payee if way == "out" else ob.payer)
+        other = "" if ob.payee == CARD else name_of(store, ob.payee if way == "out" else ob.payer)   # card: no party
         for d in instalments(ob, first, last):
             out.append((d, way, instalment_cents(ob, max(d, ob.first)), other, memo(ob.memo)))
     return sorted(out, key=lambda x: (x[0], x[1] != "out", x[3]))
@@ -781,6 +781,8 @@ def item(way: str, cents: int, who: str, what: str, own: str) -> str:
     for word in (" from ", " to "):
         if own and what.endswith(f"{word}{own}"):
             what = what.removesuffix(f"{word}{own}")
+    if not who:                                      # the household's own card spending: no one is paid by name
+        return f"{money(cents)} {what}, by card"
     if who and who in what:
         return f"{money(cents)} {what}"
     return f"{money(cents)} {'to' if way == 'out' else 'from'} {who}, {what}"
@@ -1081,7 +1083,7 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
     from townsim.town import seat_ids
     from townsim.town.clock import DAYS, dow
     from townsim.town.connections import client_name
-    from townsim.town.obligations import KIND_ORDER, money, name_of
+    from townsim.town.obligations import CARD, KIND_ORDER, money, name_of
     from townsim.town.systems import INTEGRATION, system
     sub = store.get("subscriptions", c.sub)
     by = store.get("people", c.by).name
@@ -1106,6 +1108,9 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
     for ob in obs:
         way, other = ("to", ob.payee) if ob.payer == c.client else ("from", ob.payer)
         when = DAYS[dow(ob.first)][:3] + ("" if ob.every == 7 else f", every {ob.every // 7} weeks")
+        if other == CARD:
+            items.append(f"{ob.memo}, by card, {money(ob.cents)} {when}")
+            continue
         items.append(f"{way} {name_of(store, other)} {money(ob.cents)} {when}")
     held_order = None if _is_household(store, c.client) else _standing_order(store, c.client)
     order = []

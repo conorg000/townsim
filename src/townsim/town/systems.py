@@ -362,4 +362,4 @@ SYSTEM_OF: dict[str, Callable[[Store, Act], str | None]] = {
 }
 
 OWN = {"message", "converse", "book_appointment", "write_notes", "work_extra_hours", "quit", "subscribe", "connect",
-       "disconnect", "read_page"}
+       "disconnect", "read_page", "set_everyday_spending"}   # a household's own card spending: no system acts it

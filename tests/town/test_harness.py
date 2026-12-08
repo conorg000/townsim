@@ -14,7 +14,6 @@ from townsim.town.systems import systems_of_client
 DESKS = (("Pruett Crossing Property Management", "Could the shop have time to pay on its rent?"),
          ("Netherby Falls Wholesale", "Could the shop have a trade discount?"),
          ("Coldwater Bend Food Supply", "Could the shop have a trade discount?"),
-         ("Shops and services in Iverby", "Could the weekly amount change?"),
          ("Fenner Ridge Ventures", "Have this week's payments to Tessaly Software been made?"))
 FREEDOMS = []
 

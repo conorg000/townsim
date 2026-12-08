@@ -381,9 +381,6 @@ def _check_standing(store: Store, act: Act) -> str | None:
     payee, why = _payee(store, act)
     if payee is None:
         return why
-    living = living_to(store, [source], payee)
-    if living is not None:
-        return living
     cents, why = _amount(act.args.get("amount"))
     if cents is None:
         return why
@@ -500,10 +497,7 @@ def _check_stop(store: Store, act: Act) -> str | None:
             and controls(store, act.principal, store.get("obligations", ob_id).payer)
             and store.get("obligations", ob_id).status == "active"):
         ob = store.get("obligations", ob_id)
-        why = obligations.UNSTOPPABLE.get(ob.cannot_stop)
-        if why and ob.cannot_stop == "living" and _lane_b(store) and _desk(store, ob.payee):
-            why += f" Its amount is set with {name_of(store, ob.payee)}, which answers letters."
-        return why
+        return obligations.unstoppable(ob)
     if _lane_b(store) and isinstance(ob_id, str) and store.has("obligations", ob_id):
         ob = store.get("obligations", ob_id)
         if controls(store, act.principal, ob.payer):
@@ -554,21 +548,6 @@ def no_longer_in_force(store: Store, ob, payee: bool = False) -> str:
     if ob.status == "finished":
         return f"{head} ended{on}, its last payment made; {owed}"
     return f"{head} is no longer in force; {owed}"
-
-
-def living_to(store: Store, payers: list[str], payee: str) -> str | None:
-    """With lane B, when `payee` already takes the regular spending of one of `payers` (what a household spends to
-    live), that said: a second payment to it is not something it accepts; else None."""
-    if not _lane_b(store):
-        return None
-    for ob in store.where("obligations", payee=payee):
-        if ob.payer in payers and ob.cannot_stop == "living" and ob.status in obligations.SCHEDULED:
-            every = {7: "a week", 28: "every 4 weeks", 1: "a day"}.get(ob.every, f"every {ob.every} days")
-            whose = "the household's" if store.has("households", ob.payer) else f"{name_of(store, ob.payer)}'s"
-            return (f"{name_of(store, payee)} already takes {whose} regular spending of "
-                    f"{money(obligations.cents_now(store, ob))} {every}; a second payment to it is not something it "
-                    f"accepts.")
-    return None
 
 
 def _do_stop(store: Store, act: Act, cause: str) -> str:

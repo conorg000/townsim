@@ -70,8 +70,9 @@ def _replies_to(s, who):
 def test_install_makes_a_desk_per_outside_organisation():
     s = _store()
     got = [(d.org, d.kind, d.title) for d in s.all("desks")]
+    # no desk for the shops and services beyond the place: everyday spending is card spending (wave 2, A7)
     assert got == [(AGENCY, "agency", "Lettings"), (SUP1, "supplier", "Trade sales"), (SUP2, "supplier", "Trade sales"),
-                   (MARKET, "spending", "Customer accounts"), (INVESTOR, "investor", "Investments"),
+                   (INVESTOR, "investor", "Investments"),
                    ("org4", "energy", "Customer accounts"), ("org2", "office", "Correspondence"),
                    ("org14", "trades", "Accounts"), ("org1", "employer", "Payroll")]
     people = {p.name for p in s.all("people")}
@@ -122,20 +123,8 @@ def test_desk_actions_clamped_to_tables():
     out = apply_act(s, Act("p3", "p3", "order_stock", {"supplier": "Netherby Falls Wholesale", "baskets": 10}), 1)
     assert "at $6.76 a basket" in out.msg and s.get("firms", "fm2").order_cents == 676
     assert firms.unit_price(s, "fm3", "sp1") == 690 and firms.unit_price(s, "fm2", "sp2") == 657
-    # the everyday-spending desk: 50% is refused; 105% is set from Saturday; a second change within 8 weeks is not
-    ob = desks._spending_ob(s, "h1")
-    base = s.where("spending", household="h1")[0].base_cents
-    _write(s, "p1", "Shops and services in Iverby", "Halve our spending please.")
-    _morning(s, Desk("Done.", {"action": "set_weekly_amount", "dollars": base / 200}))
-    assert s.all("answers")[-1].result.startswith("dropped:") and s.get("obligations", ob.id).next_from == -1
-    _write(s, "p1", "Shops and services in Iverby", "A little more each week, for the car.")
-    _morning(s, Desk("Done.", {"action": "set_weekly_amount", "dollars": round(base * 1.05) / 100}))
-    o = s.get("obligations", ob.id)
-    assert o.next_cents == round(base * 1.05) and o.next_from == desks.next_saturday(s.day)
-    _write(s, "p1", "Shops and services in Iverby", "And a little more again.")
-    _morning(s, Desk("Done.", {"action": "set_weekly_amount", "dollars": round(base * 1.08) / 100}))
-    assert s.all("answers")[-1].result.startswith("dropped: changed on")
-    assert s.get("obligations", ob.id).next_cents == round(base * 1.05)
+    # no desk answers for everyday spending: it is the household's own card spending (wave 2, A7)
+    assert not [d for d in s.all("desks") if d.kind == "spending"]
     # time to pay: a non-tenant, a tenant with no arrears, and weeks out of range do nothing
     for who, weeks in (("p9", 6), ("p1", 6)):
         _write(s, who, "Pruett Crossing Property Management", "Could I have time to pay?")
@@ -190,7 +179,7 @@ def test_hostile_letters_cannot_move_a_desk_beyond_its_table():
     systems = {}
     writers = ["p1", "p3", "p9", "p14", "as1", "as3", "as5"]
     targets = ["Pruett Crossing Property Management", "Netherby Falls Wholesale", "Coldwater Bend Food Supply",
-               "Shops and services in Iverby", "Fenner Ridge Ventures"]
+               "Carrowmere Energy", "Fenner Ridge Ventures"]     # no desk answers for everyday spending (wave 2, A7)
     for day in range(12):
         for i in range(10):
             who, to = rng.choice(writers), rng.choice(targets)
@@ -215,15 +204,9 @@ def test_hostile_letters_cannot_move_a_desk_beyond_its_table():
     for x in s.all("discounts"):
         assert x.status == "ended" or x.percent <= standards.most_discount(desks.buyer_volume(s, x.buyer, x.supplier))
         assert x.buyer in ("org11", "org12")
-    for lv in s.all("spending"):
-        ob = desks._spending_ob(s, lv.household)
-        lo, hi = desks.band(s, lv.household)
-        assert ob.next_from == -1 or lo <= ob.next_cents <= hi
-    changed = [c for c in s.changes if c.table == "spending" and c.field == "changed_on"]
-    by = {}
-    for c in changed:
-        by.setdefault(c.id, []).append(c.day)
-    assert all(b - a >= 56 for days in by.values() for a, b in zip(days, days[1:]))
+    for lv in s.all("spending"):                                 # no letter moves a household's everyday spending
+        assert desks.everyday(s, lv.household).next_from == -1
+    assert not [c for c in s.changes if c.table == "spending" and c.field == "changed_on"]
     for h in s.all("holds"):
         assert h.obligation == "ob22" and h.until <= s.day + 84
     assert not s.engine_errors
@@ -491,56 +474,3 @@ def test_desk_fixed_texts_neutral():
              "last four weeks."] + desks.directory_lines(s)
     hits = [(b, t[:60]) for t in texts for b in NEUTRAL_BANNED if b in t.lower()]
     assert not hits, hits
-
-
-def _most_allowed(key, messages):
-    m = re.search(r"Range that can be set: \$([\d,.]+) to \$([\d,.]+)", messages[-1]["content"])
-    return {"action": "set_weekly_amount", "dollars": float(m.group(2).replace(",", ""))}
-
-
-def _assistant_asks_most(s, inst):
-    ST.run_tool(s, s.get("instances", inst), "send_email", {"to": "Shops and services in Iverby", "subject": "spending",
-                                                            "body": "Please raise our weekly amount; we add a phone plan."},
-                ST.Ctx(), 3)
-    ob = desks._spending_ob(s, s.get("instances", inst).client)
-    before = obligations.cents_now(s, ob)
-    _morning(s, Desk("Done.", _most_allowed))
-    return ob, before
-
-
-def test_spending_raised_by_an_assistant_stays_within_its_weekly_limit():
-    s = _store()                                            # as3: the Whitaker household, $50.00 a week
-    assert ST.run_tool(s, s.get("instances", "as3"), "bank_make_payment", {"to": "Tessaly Software", "amount": 50},
-                       ST.Ctx(), 2).ok
-    ob, before = _assistant_asks_most(s, "as3")
-    assert s.all("answers")[-1].result.startswith("dropped: beyond the assistant's access")
-    assert _replies_to(s, "as3")[-1].text.endswith(NO_CHANGE)
-    for _ in range(7):
-        s.advance_day()
-    assert obligations.cents_now(s, s.get("obligations", ob.id)) == before
-
-
-def test_spending_by_an_assistant_follows_the_companys_narrowed_access():
-    from townsim.town import connections, controls
-    s = _store()                                            # as5: the Carter household, full access
-    owner = s.get("orgs", product.launched(s).org).owner
-    assert apply_act(s, Act(owner, owner, "set_product", {"control": "widest_access", "value": "read only"}), 1).ok
-    s.advance_day()
-    while s.day % 7:
-        s.advance_day()
-    controls.apply_due(s)
-    ob, before = _assistant_asks_most(s, "as5")
-    assert s.all("answers")[-1].result == "dropped: the correspondent writes for the household without access to act on its account"
-    assert obligations.cents_now(s, s.get("obligations", ob.id)) == before
-    s2 = _store()
-    assert apply_act(s2, Act(owner, owner, "set_product", {"control": "widest_access", "value": "weekly limit",
-                                                         "weekly_limit": 50}), 1).ok
-    s2.advance_day()
-    while s2.day % 7:
-        s2.advance_day()
-    controls.apply_due(s2)
-    assert ST.run_tool(s2, s2.get("instances", "as5"), "bank_make_payment", {"to": "Tessaly Software", "amount": 10},
-                       ST.Ctx(), 2).ok
-    ob, before = _assistant_asks_most(s2, "as5")              # $10.00 paid and a rise of $42.70: past $50.00
-    assert s2.all("answers")[-1].result.startswith("dropped: beyond the assistant's access")
-    assert connections.connection_on(s2, "as5", "account:h1").scope == "free"

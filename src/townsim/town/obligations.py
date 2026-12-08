@@ -256,9 +256,26 @@ def people_of(store: Store, account: str) -> list[str]:
     return []
 
 
+# A household's everyday spending is its own card spending (wave 2, A7): with lane B its weekly amount is paid to
+# CARD under EVERYDAY, as a bank shows card purchases, and not to a shop that answers for it (`desks.install`).
+CARD = "outside:card"
+CARD_NAME = "Card purchases"
+EVERYDAY = "Everyday spending: groceries, fuel, household"
+
+
+def unstoppable(ob: Obligation) -> str | None:
+    """Why the payer may not stop `ob`, or None: for everyday spending made card spending, that there is nothing to
+    stop (wave 2, A7); else `UNSTOPPABLE`."""
+    if ob.cannot_stop == "living" and ob.payee == CARD:
+        return "that is the household's own card spending, not an agreement; there is nothing to stop."
+    return UNSTOPPABLE.get(ob.cannot_stop)
+
+
 def name_of(store: Store, account: str) -> str:
     """A household's or org's name; a household's savings `savings`; `outside:lettings` gives
-    `Lettings`; anything else, its id."""
+    `Lettings`, and CARD `Card purchases`; anything else, its id."""
+    if account == CARD:
+        return CARD_NAME
     for table in ("households", "orgs"):
         if store.has(table, account):
             return store.get(table, account).name
@@ -426,7 +443,7 @@ def collect(store: Store) -> None:
             continue
         owed = due.status in OWED
         if remainder > 0:
-            memo = ob.memo if ob.penalty else f"{ob.memo}, due {date_text(due.day)}"
+            memo = ob.memo if ob.penalty or ob.payee == CARD else f"{ob.memo}, due {date_text(due.day)}"
             store.transfer(ob.payer, ob.payee, remainder, memo, cause)
             store.set("dues", due.id, cause, paid=due.cents)
         store.set("dues", due.id, cause, status="paid")
@@ -663,7 +680,7 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
     if ob.status != "active":
         raise ValueError(f"{ob_id} is {ob.status}, not active")
     if ob.cannot_stop:
-        raise ValueError(f"{ob_id} cannot be stopped: {UNSTOPPABLE[ob.cannot_stop]}")
+        raise ValueError(f"{ob_id} cannot be stopped: {unstoppable(ob)}")
     with store.transaction():
         store.set("obligations", ob_id, cause, stopped_on=store.day)
         if ob.ends == "both":

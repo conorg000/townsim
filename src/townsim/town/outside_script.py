@@ -85,8 +85,6 @@ def _desk(actor: str, text: str) -> str:
         action = {"action": "grant_discount", "to": shop.group(1), "percent": 10}
     elif "time to pay" in asked:
         action = {"action": "time_to_pay", "weeks": 6}
-    elif "weekly amount" in asked:
-        action = {"action": "set_weekly_amount", "dollars": 1}
     return json.dumps({"email": "Thank you for your email. We have looked at your account and written back below.",
                        "action": action})
 

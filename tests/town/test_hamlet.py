@@ -656,7 +656,7 @@ def test_a_repair_to_a_house_that_never_bought_anything_is_passed_over():
     s = at(14)
     for o in s.where("obligations", payer="h6"):
         if o.memo == "regular spending":
-            s.set("obligations", o.id, T, memo="other spending")
+            s.set("obligations", o.id, T, memo="other spending", cannot_stop="")
     changes = event(s, "repair", "h6", amount=10_000)
     assert [c.table for c in changes] == ["events"] and s.engine_errors == []
 

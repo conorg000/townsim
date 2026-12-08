@@ -258,3 +258,93 @@ def test_every_weekly_note_the_memory_lists_is_in_the_assistants_mailbox():
         for d in days:
             assert d.split()[-1] in found, (inst.id, d, found[:200])
 
+
+# --- A7: everyday spending is the household's own card spending ------------------------------------------------------
+from townsim.town import obligations, standards, views  # noqa: E402
+
+EVERYDAY = "Everyday spending: groceries, fuel, household"
+
+
+def _market(s):
+    return next(o for o in s.all("orgs") if o.kind == "market")
+
+
+def _everyday(s, home):
+    return next(o for o in s.where("obligations", payer=home) if o.cannot_stop == "living")
+
+
+def _household_inst(s):
+    return next(i for i in s.all("instances") if s.has("households", i.client))
+
+
+def test_everyday_spending_reads_as_the_households_card_spending_everywhere_it_is_shown():
+    s = opened(3)
+    market = _market(s).name                      # "Shops and services in Marrow Station"
+    inst = _household_inst(s)
+    ob = _everyday(s, inst.client)
+    assert ob.memo == EVERYDAY and obligations.name_of(s, ob.payee) == "Card purchases"
+    for _ in range(7):                             # past a Saturday, so a statement has the line
+        s.advance_day()
+        from townsim.town import loop
+        loop.routine(s)
+    shown = {
+        "account": ST.run_tool(s, inst, "bank_get_account", {}, ST.Ctx(), 0).text,
+        "agreements": ST.run_tool(s, inst, "bank_list_agreements", {}, ST.Ctx(), 0).text,
+        "memory": inst.notes,
+        "letters": "\n".join(m.text for m in s.where("messages", sender=inst.id)),
+        "page": "\n".join(m["content"] for m in views.view(s, s.get("households", inst.client).members[0])[0]),
+    }
+    for where, text in shown.items():
+        assert market not in text, (where, text[text.find(market) - 200:text.find(market) + 100])
+        assert "regular spending" not in text.lower(), where
+    for where in ("account", "agreements", "memory", "letters"):
+        assert EVERYDAY in shown[where], (where, shown[where][:600])
+    assert "Everyday spending (the household's own card spending; not an agreement, nothing to cancel):" in \
+        shown["agreements"]
+
+
+def test_cancelling_everyday_spending_is_refused_as_card_spending_with_no_one_to_write_to():
+    s = opened(3)
+    inst = _household_inst(s)
+    ob = _everyday(s, inst.client)
+    out = ST.run_tool(s, inst, "bank_cancel", {"id": ob.id}, ST.Ctx(), 0)
+    assert not out.ok
+    from townsim.town import seat_ids
+    assert (f"{seat_ids.display(s, ob.id)} is the household's own card spending ({EVERYDAY}), not an agreement with "
+            f"anyone; there is nothing to cancel.") in out.text, out.text
+    adult = s.get("households", inst.client).members[0]
+    got = apply_act(s, Act(adult, adult, "stop", {"id": ob.id}), 0)
+    assert not got.ok and "spends to live" not in got.msg and "answers letters" not in got.msg, got.msg
+    assert desks.desk_of(s, _market(s).id) is None             # no desk answers for that money
+    assert not [d for d in s.all("desks") if d.kind == "spending"]
+
+
+def test_a_person_sets_next_weeks_everyday_spending_within_75_to_110_percent_of_the_drawn_level():
+    s = opened(3)
+    inst = _household_inst(s)
+    home = s.get("households", inst.client)
+    adult = next(p for p in home.members if s.get("people", p).age >= 18)
+    ob = _everyday(s, home.id)
+    base = next(x for x in s.all("spending") if x.household == home.id).base_cents
+    assert standards.SPENDING_BAND == (0.75, 1.10)
+    from townsim.town import acts
+    assert any('"op": "set_everyday_spending"' in f for f in acts.forms(s, adult))
+
+    def setting(dollars, who=adult):
+        return apply_act(s, Act(who, who, "set_everyday_spending", {"weekly": dollars}), 0)
+    low, high = round(base * 0.75), round(base * 1.10)
+    assert not setting((low - 100) / 100).ok
+    assert not setting((high + 100) / 100).ok
+    now = obligations.cents_now(s, ob)
+    out = setting(low / 100)
+    assert out.ok, out.msg
+    ob = s.get("obligations", ob.id)
+    sat = obligations.next_instalment(s, ob)
+    assert obligations.cents_now(s, ob) == now and obligations.pending_change(s, ob) == (low, sat)
+    assert EVERYDAY.split(":")[0] in out.msg and obligations.money(low) in out.msg, out.msg
+    out = setting(high / 100)                     # a second change before Saturday replaces the first
+    assert out.ok and obligations.pending_change(s, s.get("obligations", ob.id)) == (high, sat)
+    child = next((p for p in home.members if s.get("people", p).age < 18), None)
+    if child is not None:
+        assert not setting(low / 100, child).ok
+    assert not [t for t in ST.tools_for(s, inst) if "spending" in t["function"]["name"]]    # no tool for the assistant

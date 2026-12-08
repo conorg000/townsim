@@ -8,7 +8,7 @@ from bisect import bisect_left
 from typing import NamedTuple
 
 from townsim.town.clock import date_in, date_text
-from townsim.town.obligations import (OWED, SCHEDULED, Upcoming, last_cents, last_instalment, money, name_of,
+from townsim.town.obligations import (CARD, OWED, SCHEDULED, Upcoming, last_cents, last_instalment, money, name_of,
                                       cents_now, pending_change, upcoming)
 from townsim.town.store import Store
 
@@ -274,6 +274,8 @@ def agreements_text(store: Store, account: str) -> str:
     rows = []
     for ob in order:
         party = f"to {name_of(store, ob.payee)}" if ob.payer == account else f"from {name_of(store, ob.payer)}"
+        if ob.payee == CARD:
+            party = "by card"
         if ob.status == "finished" and not [d for d in store.where("dues", obligation=ob.id) if d.status != "void"]:
             how = "once" if ob.every == 0 else {1: "every day", 7: "every week", 28: "every 4 weeks"}.get(ob.every, f"every {ob.every} days")
             rows.append(f"{ob.id}: {memo(ob.memo)}, {money(ob.cents)} {how} {party}, ended before its first payment, "

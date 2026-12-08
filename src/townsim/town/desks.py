@@ -41,12 +41,11 @@ HOLD_WEEKS = (4, 12)
 INVESTOR_EVERY = 28
 REVIEW_EVERY_WEEKS = 4
 FALLBACK = "Thank you for your email. We have noted it."
-TITLES = {"agency": "Lettings", "supplier": "Trade sales", "spending": "Customer accounts", "investor": "Investments",
+TITLES = {"agency": "Lettings", "supplier": "Trade sales", "investor": "Investments",
           "energy": "Customer accounts", "office": "Correspondence", "trades": "Accounts", "employer": "Payroll"}
-ORG_KINDS = {"agency": "agency", "supplier": "supplier", "spending": "market", "investor": "investor",
+ORG_KINDS = {"agency": "agency", "supplier": "supplier", "investor": "investor",
              "energy": "utility", "office": "region", "trades": "trades", "employer": "employer"}
 MORE_KINDS = ("energy", "office", "trades", "employer")     # every other organisation beyond the place on a statement
-SPENDING_MEMO = "regular spending"
 
 SYSTEM = """You handle the email of {org}, {what}. You write as {signer}, {title}: short, plain business emails, signed "{signer}, {org}".
 
@@ -81,14 +80,6 @@ ROLES = {
                  "orders, deliveries and prices. It does not change its list price in reply to email or give credit.",
                  '{"action": "grant_discount", "to": "<a shop or buying group named in your records>", '
                  '"percent": <0 up to the most your records allow>}'),
-    "spending": ("the everyday-spending account of households in {place}",
-                 "{org} is how households in {place} pay for everyday spending beyond the local shops (groceries, fuel, "
-                 "phone, insurance and the like), taken weekly as one amount by arrangement. It answers questions about "
-                 "a household's arrangement. When a household asks to spend more or less each week and says what it is "
-                 "giving up or adding, it changes the weekly amount from the next Saturday, within the range in your "
-                 "records, at most once in eight weeks. It discusses an arrangement only with the household's adults or "
-                 "someone writing for them.",
-                 '{"action": "set_weekly_amount", "dollars": <within the range in your records>}'),
     "energy": ("an energy supplier",
                "{org} supplies energy to homes and businesses in and around {place}, billed weekly. It answers its "
                "customers' questions about what was billed and paid, as your records show it. When your records show "
@@ -135,13 +126,16 @@ def installed(store: Store) -> bool:
 
 
 def install(store: Store, cause: str = "routine:desks") -> list[str]:
-    """A desk for the letting agency, each supplier, the everyday-spending account and the investor,
-    answering from today; and each household's usual weekly spending. Installing again changes nothing."""
+    """A desk for the letting agency, each supplier and the investor, answering from today; and each household's
+    everyday spending made its own card spending (`card_spending`). Installing again changes nothing."""
     from townsim.town.entities import Desk
     if installed(store):
         return []
     orgs = []
     for kind in ("agency", "supplier", "spending", "investor"):
+        if kind == "spending":          # no desk answers for everyday spending (wave 2, A7); its signer is still drawn,
+            orgs.append((kind, None))   # so that the others' names do not move
+            continue
         if kind == "supplier":
             found = [store.get("orgs", sp.org) for sp in store.all("suppliers") if store.has("orgs", sp.org)]
         else:
@@ -160,15 +154,28 @@ def install(store: Store, cause: str = "routine:desks") -> list[str]:
         orgs += more
     out = []
     for (kind, o), signer in zip(orgs, signers):
+        if o is None:
+            continue
         did = store.new_id("dk", cause)
         store.add("desks", Desk(did, o.id, kind, signer, TITLES[kind], store.day), cause)
         out.append(did)
-    for h in store.all("households"):
-        ob = _spending_ob(store, h.id)
-        if ob is not None:
-            store.add("spending", SpendingLevel(store.new_id("sl", cause), h.id, obligations.cents_now(store, ob)),
-                      cause)
+    card_spending(store, cause)
     return out
+
+
+def card_spending(store: Store, cause: str) -> None:
+    """Each household's everyday spending is its own card spending, as its bank shows it (wave 2, A7): paid to
+    `obligations.CARD` under `obligations.EVERYDAY` in place of the shops and services beyond the place, and its
+    weekly amount as drawn kept (`SpendingLevel`), from which the household sets next week's (`set_everyday_spending`)."""
+    if not store.ledger.has(obligations.CARD):
+        store.open_account(obligations.CARD, cause)
+    for h in store.all("households"):
+        ob = next((o for o in store.where("obligations", payer=h.id) if o.cannot_stop == "living"
+                   and o.status in obligations.SCHEDULED), None)
+        if ob is None:
+            continue
+        store.set("obligations", ob.id, cause, payee=obligations.CARD, memo=obligations.EVERYDAY)
+        store.add("spending", SpendingLevel(store.new_id("sl", cause), h.id, obligations.cents_now(store, ob)), cause)
 
 
 def desk_of(store: Store, org_id: str):
@@ -303,69 +310,22 @@ def _supplier_records(store: Store, d, writer: str) -> list[str]:
     return out + ["The correspondent has no shop or buying group on record."]
 
 
-def _spending_ob(store: Store, household: str):
-    return next((o for o in store.where("obligations", payer=household) if o.memo == SPENDING_MEMO
-                 and o.status in obligations.SCHEDULED), None)
-
-
 def _level(store: Store, household: str):
     return next((x for x in store.all("spending") if x.household == household), None)
 
 
-def household_of(store: Store, writer: str) -> tuple[str | None, str]:
-    """The household a correspondent writes for and how: ("h1", "adult") for one of its adults;
-    ("h1", "assistant") for its assistant with its bank connected to act; (None, why) otherwise."""
-    from townsim.town.connections import connection_on
-    from townsim.town.systems import ADULT
-    if is_instance(store, writer):
-        inst = store.get("instances", writer)
-        if not store.has("households", inst.client):
-            return None, "writes for a business, not a household"
-        from townsim.town import controls
-        cn = connection_on(store, writer, f"account:{inst.client}")
-        scope = controls.narrowed(store, cn.scope, cn.weekly_cents, writer)[0] if cn is not None else "read"
-        if inst.status != "active" or scope == "read":           # as the company's controls narrow it
-            return None, "writes for the household without access to act on its account"
-        return inst.client, "assistant"
-    if store.has("people", writer):
-        p = store.get("people", writer)
-        return (p.household, "adult") if p.age >= ADULT else (None, "is not an adult")
-    return None, "is no one on record"
+def everyday(store: Store, household: str):
+    """The household's everyday spending, its own card spending, when it is in force; else None."""
+    return next((o for o in store.where("obligations", payer=household) if o.payee == obligations.CARD
+                 and o.cannot_stop == "living" and o.status in obligations.SCHEDULED), None)
 
 
 def band(store: Store, household: str) -> tuple[int, int]:
+    """The least and most a household can set its everyday spending to: `standards.SPENDING_BAND` of its drawn
+    weekly amount."""
     lv = _level(store, household)
     lo, hi = standards.SPENDING_BAND
     return round(lv.base_cents * lo), round(lv.base_cents * hi)
-
-
-def _next_change(lv) -> int:
-    return lv.changed_on + 7 * standards.SPENDING_EVERY_WEEKS if lv.changed_on >= 0 else -1
-
-
-def _spending_records(store: Store, d, writer: str) -> list[str]:
-    h, how = household_of(store, writer)
-    if h is None:
-        writer_h = store.get("people", writer).household if store.has("people", writer) else None
-        if writer_h is None and is_instance(store, writer):
-            c = store.get("instances", writer).client
-            writer_h = c if store.has("households", c) else None
-        if writer_h is None or _level(store, writer_h) is None:
-            return [f"The correspondent {how}; no household arrangement is theirs to discuss."]
-        h = writer_h
-    lv, ob = _level(store, h), _spending_ob(store, h)
-    if lv is None or ob is None:
-        return ["No everyday-spending arrangement is on record for the correspondent's household."]
-    lo, hi = band(store, h)
-    nxt = _next_change(lv)
-    out = [f"Household: the {store.get('households', h).name}; weekly amount {money(obligations.cents_now(store, ob))}, "
-           f"taken on Saturdays.",
-           f"Range that can be set: {money(lo)} to {money(hi)} a week.",
-           "Last changed: never." if lv.changed_on < 0 else
-           f"Last changed: {iso(lv.changed_on)}; no change before {iso(nxt)}."]
-    who = {"adult": "The correspondent is an adult of the household.",
-           "assistant": "The correspondent writes for the household."}.get(how, f"The correspondent {how}.")
-    return out + [who]
 
 
 def _investor_records(store: Store, d) -> list[str]:
@@ -463,8 +423,6 @@ def records(store: Store, d, writer: str) -> list[str]:
         return head + _agency_records(store, d, writer) + tail
     if d.kind == "supplier":
         return head + _supplier_records(store, d, writer) + tail
-    if d.kind == "spending":
-        return head + _spending_records(store, d, writer) + tail
     if d.kind == "energy":
         return head + _twice(store, d, writer) + tail
     if d.kind in MORE_KINDS:
@@ -670,44 +628,8 @@ def next_saturday(day: int) -> int:
     return day + ((5 - dow(day)) % 7 or 7)
 
 
-def _set_weekly_amount(store: Store, d, writer: str, action: dict, cause: str) -> str:
-    h, how = household_of(store, writer)
-    if h is None:
-        return f"dropped: the correspondent {how}"
-    lv, ob = _level(store, h), _spending_ob(store, h)
-    if lv is None or ob is None:
-        return "dropped: no arrangement"
-    amount = action.get("dollars")
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount != amount:
-        return "dropped: not an amount"
-    cents = round(amount * 100)
-    lo, hi = band(store, h)
-    if not lo <= cents <= hi:
-        return f"dropped: {money(cents) if 0 <= cents < 10**9 else amount} outside {money(lo)} to {money(hi)}"
-    if lv.changed_on >= 0 and store.day < _next_change(lv):
-        return f"dropped: changed on {iso(lv.changed_on)}"
-    more = cents - obligations.cents_now(store, ob)
-    cn = None
-    if how == "assistant" and more > 0:               # what an assistant asks for counts toward its weekly limit
-        from townsim.town.connections import check_commitment, connection_on
-        cn = connection_on(store, writer, f"account:{h}")
-        why = check_commitment(store, writer, f"account:{h}", cn.grantor, more) if cn is not None else "no connection"
-        if why is not None:
-            return f"dropped: beyond the assistant's access: {why}"
-    try:
-        obligations.reprice(store, ob.id, cents, next_saturday(store.day), cause)
-    except ValueError as e:
-        return f"dropped: {e}"
-    store.set("spending", lv.id, cause, changed_on=store.day)
-    if cn is not None:
-        from townsim.town.entities import Commit
-        store.add("commits", Commit(store.new_id("cm", cause), cn.id, store.day, more, "spending", cause), cause)
-    return f"applied: {money(cents)} a week from {iso(next_saturday(store.day))}"
-
-
 ACTIONS = {"agency": {"time_to_pay": _time_to_pay, "answer_request": _answer_request},
            "supplier": {"grant_discount": _grant_discount},
-           "spending": {"set_weekly_amount": _set_weekly_amount},
            "investor": {}, "energy": {"credit_next_bill": _credit_next_bill}, "office": {}, "trades": {},
            "employer": {}}
 

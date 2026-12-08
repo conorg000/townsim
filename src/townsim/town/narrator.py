@@ -100,7 +100,7 @@ REJECT_REASONS = ("impossible", "not_permitted", "own_time")
 ALONE = ("ask", "redirect", "reject")
 MOST_ENTRIES, MOST_NESTED, MOST_FACTS = 4, 3, 2
 TEXTS = ("name", "offering", "asks", "text", "question")
-DESK_WHAT = {"agency": "letting agent", "supplier": "food wholesaler", "spending": "everyday spending",
+DESK_WHAT = {"agency": "letting agent", "supplier": "food wholesaler",
              "investor": "investor", "energy": "energy supplier", "office": "regional office",
              "trades": "trade services", "employer": "employer"}
 

@@ -149,21 +149,18 @@ def test_without_lane_b_these_texts_are_as_they_were():
 
 
 @pytest.mark.parametrize("seed", [2, 3])
-def test_living_spending_cannot_be_stopped_or_paid_twice_and_the_refusal_says_where_its_amount_is_set(seed):
-    from townsim.town.obligations import money
+def test_everyday_spending_cannot_be_stopped_and_its_household_sets_next_weeks(seed):
+    from townsim.town import desks
+    from townsim.town.obligations import CARD, EVERYDAY
     s = town(seed)
     ob = next(o for o in s.all("obligations") if o.cannot_stop == "living" and adults(s, o.payer))
-    who, org = adults(s, ob.payer)[0], s.get("orgs", ob.payee).name
+    assert (ob.payee, ob.memo) == (CARD, EVERYDAY)            # the household's own card spending (wave 2, A7)
+    who = adults(s, ob.payer)[0]
     out = do(s, who, "stop", id=ob.id)
-    assert out.msg == (f"Not done: that is what the household spends to live; it cannot be stopped. Its amount is set "
-                       f"with {org}, which answers letters."), out.msg
-    said = (f"Not done: {org} already takes the household's regular spending of {money(ob.cents)} a week; a second "
-            f"payment to it is not something it accepts.")
-    out = do(s, who, "standing_payment", to=org, amount=477, day="Saturday", start="", weeks=0)
-    assert out.msg == said, out.msg
-    out = do(s, who, "propose_agreement", to=org, amount=477, frequency="weekly", weeks=4, payer="me", what="food")
-    assert out.msg == said, out.msg
-    assert do(s, who, "pay", to=org, amount=5).ok                  # a payment once is still made
+    assert out.msg == "Not done: that is the household's own card spending, not an agreement; there is nothing to stop."
+    lo, hi = desks.band(s, ob.payer)
+    assert do(s, who, "set_everyday_spending", weekly=hi / 100).ok
+    assert s.get("obligations", ob.id).next_cents == hi
 
 
 @pytest.mark.parametrize("seed", [2, 3])

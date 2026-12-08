@@ -57,8 +57,8 @@ VISIBILITY_HALF_WEEKS = 8
 # supplier's desk gives
 DISCOUNT_TIERS = ((1000, 6), (600, 4), (300, 2))
 
-SPENDING_BAND = (0.90, 1.10)
-SPENDING_EVERY_WEEKS = 8
+# what a household can set next week's everyday spending to, as shares of its drawn weekly amount (wave 2, A7)
+SPENDING_BAND = (0.75, 1.10)
 
 _PLACES = 6
 

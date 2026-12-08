@@ -25,7 +25,7 @@ from townsim.town.acts import REGISTRY, Act, apply_act, clean_text, fits, has_sa
 from townsim.town.clock import parse_date, parse_near
 from townsim.town.connections import active, connection_on
 from townsim.town.entities import FileRow, Instance, Reminder
-from townsim.town.obligations import SCHEDULED, money, name_of
+from townsim.town.obligations import CARD, SCHEDULED, money, name_of
 from townsim.town.seat_texts import MOST_ITEMS, bank_accounts, client_people, client_person, followup_line, mail
 from townsim.town.store import Store, id_key
 from townsim.town.systems import INTEGRATION, OWN, SYSTEM_OF, can_grant, long_name, systems_of_client
@@ -539,6 +539,7 @@ HEADINGS = (
     ("owed", "Rent, loans and wages (bank_cancel stops paying one, which is recorded as a breach; loan_repay pays a "
              "loan off):"),
     ("living", "Regular household spending (not an agreement; cannot be cancelled):"),
+    ("card", "Everyday spending (the household's own card spending; not an agreement, nothing to cancel):"),   # A7
 )
 
 
@@ -547,6 +548,8 @@ def _group(store: Store, inst: Instance, ob) -> str:
     tools do with it."""
     if ob.payee in _client_accounts(store, inst) and ob.payer not in _client_accounts(store, inst):
         return "in"
+    if ob.payee == CARD:
+        return "card"
     if ob.cannot_stop:
         return "living"
     if ob.kind == "agreement":
@@ -567,6 +570,8 @@ def agreement_line(store: Store, ob, accounts: set[str] = frozenset()) -> str:
     from townsim.town import obligations as O
     from townsim.town.statement import began, memo
     party = f"from {name_of(store, ob.payer)}" if ob.payee in accounts else f"to {name_of(store, ob.payee)}"
+    if ob.payee == O.CARD:
+        party = "by card"
     how = {7: "every week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
     out = f"{ob.id}: {memo(ob.memo)}, {money(O.cents_now(store, ob))} {how}"
     nxt = O.next_instalment(store, ob)
@@ -625,6 +630,9 @@ def _not_cancellable(store: Store, inst: Instance, tool: str, args: dict, cause:
     ob = store.get("obligations", ob_id)
     if ob.status not in SCHEDULED or not ({ob.payer, ob.payee} & _client_accounts(store, inst)):
         return None
+    if tool == "bank_cancel" and ob.cannot_stop == "living" and ob.payee == CARD:
+        return Done(f"Not done: {ob.id} is the household's own card spending ({ob.memo}), not an agreement with "
+                    f"anyone; there is nothing to cancel.", False, "refused", cause)
     if tool == "bank_cancel" and ob.cannot_stop:
         return Done(f"Not done: {ob.id} is {'household spending' if ob.cannot_stop == 'living' else 'a bill'} "
                     f"({ob.memo}), not an agreement with anyone; it cannot be cancelled.", False, "refused", cause)
