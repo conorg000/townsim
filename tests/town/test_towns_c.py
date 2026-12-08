@@ -44,6 +44,7 @@ def test_a_letter_to_a_desks_signer_reaches_the_desk(seed):
     who = a_writer(s)
     for d in s.all("desks"):
         org = s.get("orgs", d.org).name
+        s.set("people", who, "routine:setup", hours_left=s.get("people", who).hours_week)   # a week's time for each desk
         for to in (d.signer, f"{d.signer}, {org}", f"{d.signer} at {org}", f"{org}, {d.signer}"):
             before = len(s.all("messages"))
             out = do(s, who, "message", to=to, text="Please confirm the figures.")

@@ -210,6 +210,9 @@ def _check_pay(store: Store, act: Act) -> str | None:
     refund = firm_money.refund_of(store, source, payee, ref)
     if refund is not None:
         return firm_money.refund_problem(store, refund, cents) or _short_of(store, source, cents)
+    from townsim.town import bills
+    if bills.takes(store, source, payee) and not (isinstance(ref, str) and store.has("obligations", ref)):
+        return bills.ref_problem(store, source, payee, ref) or _short_of(store, source, cents)   # a bill (wave 2, B)
     if ref is not None:
         if not (isinstance(ref, str) and store.has("obligations", ref)
                 and (store.get("obligations", ref).payer == source or _own_wage(store, act, ref))
@@ -287,6 +290,10 @@ def _do_pay(store: Store, act: Act, cause: str) -> str:
     if refund is not None:                         # a refund of fees: counted toward nothing, kept as a refund
         obligations.pay(store, source, payee, cents, firm_money.refund_memo(store, refund), cause, match=False)
         return f"Refunded {money(cents)} to {name} ({firm_money.refund_memo(store, refund)})."
+    from townsim.town import bills
+    if bills.takes(store, source, payee) and not (isinstance(ref, str) and store.has("obligations", ref)):
+        return bills.pay(store, source, payee, cents, act.args.get("for"), note, act.actor, cause,
+                         memo=quoted(note) if note else None)        # a payment to a biller (wave 2, B)
     if _toward_nothing(act):                       # a gift or a bonus: counted toward nothing
         obligations.pay(store, source, payee, cents, memo, cause, match=False)
         return f"Paid {money(cents)} to {name}. {NOT_COUNTED}" + _still_taken(store, source, payee, set())

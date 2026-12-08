@@ -381,4 +381,5 @@ def test_card_spending_never_falls_into_arrears_a_declined_card_spends_what_the_
     assert not [d for d in s.where("dues", obligation=ob.id) if d.status in obligations.OWED]
     assert not [o for o in s.where("obligations", payer=home) if o.penalty]
     page = "\n".join(m["content"] for m in views.view(s, s.get("households", home).members[0])[0])
+    page = "\n".join(x for x in page.split("\n") if not x.startswith("Bill "))    # its bills are its own (wave 2, B)
     assert "overdue" not in page and "could not be taken" not in page

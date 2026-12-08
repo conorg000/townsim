@@ -808,6 +808,9 @@ def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES) -> 
         rows.append("; ".join(parts))
     if len(rows) > most:
         rows = rows[:most] + [Counted(f"({len(rows) - most} more not shown)")]
+    if out:                             # with lane B: every unpaid bill first, as nothing pays it by itself (wave 2, B)
+        from townsim.town import bills
+        rows = bills.owed_lines(store, account) + rows
     return rows
 
 

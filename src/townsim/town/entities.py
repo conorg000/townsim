@@ -880,3 +880,51 @@ class Spent:
     what: str
     hours: float
     n: int
+
+
+@dataclass
+class Billing:
+    """An account that a biller beyond the place holds for a household or business (wave 2, B: `bills`): what it
+    bills for (`what`), every `every` days (0 for a single bill), the next bill on day `next` (-1: none), at about
+    `cents` a bill (a year's premium for insurance), under the customer's `number`. Insurance renews on `renews`; the
+    other insurer the household could move to is `other`, and `switch` is the insurer the cover moves to at renewal
+    when the household has arranged it. `credit` is what was paid over, held against the next bill."""
+
+    id: str
+    account: str
+    biller: str
+    kind: str
+    what: str
+    every: int
+    next: int
+    cents: int
+    number: str
+    status: str = "active"
+    renews: int = -1
+    other: str = ""
+    switch: str = ""
+    credit: int = 0
+    since: int = 0
+
+
+@dataclass
+class Bill:
+    """One bill of a `Billing`: its reference, what it is for, the amount for the period (`cents`), credit taken off
+    it, a late fee added, what has been paid toward it, when it was issued and is due. `status` is open, paid or
+    cancelled; `reminders` how many reminders were sent (at most two); `letter` the letter it came in."""
+
+    id: str
+    billing: str
+    ref: str
+    cents: int
+    issued: int
+    due: int
+    what: str
+    credit: int = 0
+    fee: int = 0
+    paid: int = 0
+    status: str = "open"
+    paid_on: int = -1
+    paid_by: str = ""
+    reminders: int = 0
+    letter: str = ""

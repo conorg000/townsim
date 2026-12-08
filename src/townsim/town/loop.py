@@ -98,6 +98,8 @@ def routine(store: Store) -> None:
     obligations.open_dues(store)
     obligations.age_arrears(store)
     obligations.collect(store)
+    from townsim.town import bills
+    bills.routine(store)
     from townsim.town import tasks
     tasks.complete_due(store)
     firms.shop_today(store)

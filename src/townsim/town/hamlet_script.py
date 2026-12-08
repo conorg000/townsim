@@ -43,6 +43,8 @@ _COAL = "the coal for the winter"
 _QUICK = "Only a quick word"
 _HOUSE = "About the house: the back door sticks."
 _RENT_DAY = "Thursday 9 April"
+_BILL = re.compile(rf"^Bill ([A-Z]-\d{{6}}) from (.+?): .*; ({_MONEY})(?: with a late fee of {_MONEY})?, "
+                   r"(due|overdue since) (.+)$")
 
 
 def _cents(text: str) -> int:
@@ -102,6 +104,13 @@ class _Seen:
                 self.summaries[self.requests[-1][0]] = line
         self.owed = [x for x in self.sections.get("YOU OWE", []) + self.sections.get("OWED TO YOU", [])
                      if not x.endswith(":")]
+        self.bills = []              # (reference, biller, cents, overdue, when, the business it is of or "")
+        under = ""
+        for line in self.sections.get("YOU OWE", []):
+            if line.endswith(":"):
+                under = "" if line == "Your household:" else line[:-1]
+            elif m := _BILL.match(line):
+                self.bills.append((m.group(1), m.group(2), _cents(m.group(3)), m.group(4) != "due", m.group(5), under))
         business = self.sections.get("YOUR BUSINESS", [])
         self.business = business[0] if business else ""
         self.price = next((_cents(m.group(1)) for line in business if (m := _PRICE.match(line))), None)
@@ -213,6 +222,22 @@ def _work(me: _Seen, day: int, num: int) -> list[dict]:
     elif week == 8 and num % 7 == 0 and me.order is not None:
         acts.append({"op": "order_stock", "supplier": me.order[1], "baskets": 0})
     return acts
+
+
+def _bills(me: _Seen, day: int, num: int) -> list[dict]:
+    """Bills (lane B, wave 2 B): each paid in the week before it is due, quoting its reference, from the account it
+    is of, when the household's account holds it; one in five people leaves them until a reminder has come."""
+    from townsim.town.clock import parse_near
+    acts: list[dict] = []
+    for ref, biller, cents, overdue, when, business in me.bills:
+        due = None if overdue else parse_near(when, day)
+        if not overdue and (num % 5 == 3 or due is None or due - day > 6):
+            continue
+        if not business and cents > me.balance:
+            continue
+        acts.append({"op": "pay", "to": biller, "amount": _dollars(cents), "note": ref,
+                     **({"from": business} if business else {})})
+    return acts[:2]
 
 
 def _deals_mark(day: int) -> str:
@@ -383,6 +408,7 @@ def script(key: ReplyKey, messages: list[dict]) -> str:
         cents, payee, memo, ob = me.arrears[0]
         acts.append({"op": "pay", "to": payee, "amount": _dollars(min(cents, me.balance // 2)), "for": ob,
                      "note": f"towards the {memo}"})
+    acts += _bills(me, day, num)
     spending = [c for c in me.coming if c[2] == "regular spending"] + [(0, "", EVERYDAY, "") for _ in me.card[:1]]
     # card spending (lane B) names no shop to buy the suite from: the draw is still made, so later picks do not move
     if (7 <= day < 14 and spending and me.balance > 100_000 and rng.random() < 0.3

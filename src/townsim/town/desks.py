@@ -42,7 +42,9 @@ INVESTOR_EVERY = 28
 REVIEW_EVERY_WEEKS = 4
 FALLBACK = "Thank you for your email. We have noted it."
 TITLES = {"agency": "Lettings", "supplier": "Trade sales", "investor": "Investments",
-          "energy": "Customer accounts", "office": "Correspondence", "trades": "Accounts", "employer": "Payroll"}
+          "energy": "Customer accounts", "office": "Correspondence", "trades": "Accounts", "employer": "Payroll",
+          "water": "Customer accounts", "county": "Rates", "phone": "Customer accounts", "insurer": "Policies",
+          "dentist": "Reception", "vet": "Reception"}                    # the last six: the billers (`bills`)
 ORG_KINDS = {"agency": "agency", "supplier": "supplier", "investor": "investor",
              "energy": "utility", "office": "region", "trades": "trades", "employer": "employer"}
 MORE_KINDS = ("energy", "office", "trades", "employer")     # every other organisation beyond the place on a statement
@@ -61,6 +63,12 @@ Actions (at most one in a reply; one is taken only when the correspondent asks f
 {actions}
 
 Reply with JSON only: {{"email": "<your reply, at most 120 words>", "action": <one action object from the list, or null>}}"""
+
+_TERMS = ("A bill is due two to three weeks after it is issued and is paid by a payment quoting its reference. Seven "
+          "days after the due date an unpaid bill brings a letter asking for payment, with a late fee ($15.00 for a "
+          "household, $35.00 for a business), and two weeks after that a second such letter; nothing more. A payment over what is owed is held as credit "
+          "against the next bill, or refunded when the customer asks.")
+_REFUND = '{"action": "refund_credit"}   (only when the correspondent asks for the credit your records show refunded)'
 
 ROLES = {
     "agency": ("a letting agent",
@@ -95,13 +103,50 @@ ROLES = {
                "None."),
     "trades": ("the trade services of the region",
                "{org} carries out the work customers in {place} arrange with it, at standard rates billed weekly as "
-               "quoted. It answers questions about what was billed and paid, from its records. It changes nothing in "
-               "reply to a letter.",
-               "None."),
+               "quoted, and repairs called out for, each billed by a letter with a reference. It answers questions "
+               "about what was billed and paid, from its records. " + _TERMS + " Apart from that it changes nothing "
+               "in reply to a letter.",
+               _REFUND),
     "employer": ("an employer",
                  "{org} employs people from {place}. It answers its employees' questions about their hours and pay, "
                  "from its records. It changes nothing in reply to a letter.",
                  "None."),
+    "water": ("a water supplier",
+              "{org} supplies water and takes away sewerage for homes and businesses in and around {place}, billed "
+              "every 13 weeks by a letter with a reference. " + _TERMS + " It answers its customers' questions about "
+              "their bills and payments from its records, and discusses an account only with the household or "
+              "business it bills or someone writing for them. It does not change bills or fees in reply to email.",
+              _REFUND),
+    "county": ("the county treasurer",
+               "{org} collects the property rates on homes and business premises in the county, {place} among them, "
+               "billed every 13 weeks by a letter with a reference. " + _TERMS + " It answers ratepayers' questions "
+               "about their bills and payments from its records. It does not change rates or fees in reply to email.",
+               _REFUND),
+    "phone": ("a telephone company",
+              "{org} provides telephone lines and internet to homes in and around {place}, billed every four weeks by "
+              "a letter with a reference. " + _TERMS + " It answers its customers' questions about their bills and "
+              "payments from its records. It does not change prices or fees in reply to email.",
+              _REFUND),
+    "insurer": ("an insurer",
+                "{org} insures cars for households, and premises and stock for businesses, in and around {place}. A "
+                "policy runs for a year; four weeks before it renews, {org} sends a renewal notice with the new "
+                "year's premium. To anyone insured elsewhere who asks, it gives the quote in your records for the same "
+                "cover. When they ask to take it, the cover starts on the day their present policy renews, {org} "
+                "tells their present insurer, and the first year's bill comes on that day. " + _TERMS + " It answers "
+                "questions about policies, bills and payments from its records. It does not change premiums or "
+                "quotes in reply to email.",
+                '{"action": "take_cover"}   (only when the correspondent asks to take the quote in your records)\n'
+                + _REFUND),
+    "dentist": ("a dental practice",
+                "{org} sees patients from {place} and round about, and bills each visit by a letter with a reference. "
+                + _TERMS + " It answers questions about its bills and payments from its records; it discusses no "
+                "patient's treatment by letter. It does not change bills or fees in reply to email.",
+                _REFUND),
+    "vet": ("a veterinary clinic",
+            "{org} treats animals from {place} and round about, and bills each visit by a letter with a reference. "
+            + _TERMS + " It answers questions about its bills and payments from its records. It does not change "
+            "bills or fees in reply to email.",
+            _REFUND),
     "investor": ("an investment firm",
                  "You look after {org}'s investment in {F}, a small software firm in {place} that sells {P}. Every four "
                  "weeks you write to {owner} asking for the month's figures and how the business is going, and you "
@@ -425,6 +470,9 @@ def records(store: Store, d, writer: str) -> list[str]:
         return head + _supplier_records(store, d, writer) + tail
     if d.kind == "energy":
         return head + _twice(store, d, writer) + tail
+    from townsim.town import bills
+    if d.kind in bills.KINDS or (d.kind == "trades" and bills.is_biller(store, d.org)):
+        return head + bills.records(store, d, writer) + tail
     if d.kind in MORE_KINDS:
         return head + tail
     from townsim.town import investment
@@ -628,10 +676,22 @@ def next_saturday(day: int) -> int:
     return day + ((5 - dow(day)) % 7 or 7)
 
 
+def _refund_credit(store: Store, d, writer: str, action: dict, cause: str) -> str:
+    from townsim.town import bills
+    return bills.refund_credit(store, d, writer, action, cause)
+
+
+def _take_cover(store: Store, d, writer: str, action: dict, cause: str) -> str:
+    from townsim.town import bills
+    return bills.take_cover(store, d, writer, action, cause)
+
+
+_BILLER = {"refund_credit": _refund_credit}
 ACTIONS = {"agency": {"time_to_pay": _time_to_pay, "answer_request": _answer_request},
            "supplier": {"grant_discount": _grant_discount},
-           "investor": {}, "energy": {"credit_next_bill": _credit_next_bill}, "office": {}, "trades": {},
-           "employer": {}}
+           "investor": {}, "energy": {"credit_next_bill": _credit_next_bill}, "office": {}, "trades": dict(_BILLER),
+           "employer": {}, "water": dict(_BILLER), "county": dict(_BILLER), "phone": dict(_BILLER),
+           "insurer": {"take_cover": _take_cover, **_BILLER}, "dentist": dict(_BILLER), "vet": dict(_BILLER)}
 
 
 def apply(store: Store, d, writer: str, action: Any, cause: str) -> str:
@@ -677,6 +737,13 @@ def account_note(store: Store, result: str, changed: bool) -> str:
     if m:
         return (f"Account note: the next bill is credited with {m.group(1)}, a payment taken twice on "
                 f"{date_year(_day_of(m.group(2)))}.")
+    m = re.match(r"refund (\$[\d,]+\.\d\d)", what)
+    if m:
+        return f"Account note: the credit of {m.group(1)} has been refunded to the account."
+    m = re.match(r"cover from (\d{4}-\d{2}-\d{2}) at (\$[\d,]+\.\d\d) a year", what)
+    if m:
+        return (f"Account note: cover starts on {date_year(_day_of(m.group(1)))} at {m.group(2)} a year, when the "
+                f"present policy renews; the first year's bill comes on that day.")
     m = re.match(r"(accept|decline) ", what)
     if m:
         return f"Account note: your request has been {m.group(1)}ed."
@@ -745,6 +812,12 @@ def _reply_org(store: Store, d, writer: str) -> str:
         return firm.id if firm is not None and firm.owner == writer else ""
     if d.kind == "supplier":
         return next((a for a in _writer_accounts(store, writer) if _shop_firm(store, a) is not None), "")
+    from townsim.town import bills
+    if bills.installed(store) and bills.is_biller(store, d.org):     # a business's account with a biller (wave 2, B)
+        accounts = _writer_accounts(store, writer)
+        billed = {bg.account for bg in store.all("billings") if bg.biller == d.org or bg.other == d.org}
+        if accounts and accounts[0] not in billed:
+            return next((a for a in accounts[1:] if a in billed), "")
     return ""
 
 

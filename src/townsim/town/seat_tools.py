@@ -532,6 +532,7 @@ def _run_bank_get(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) ->
     return _read_account(store, inst, "account in full" if detail == "full" else "account", n)
 
 
+BILLS_HEADING = "Bills received and not yet paid (each is paid by a payment to the biller quoting its reference):"
 HEADINGS = (
     ("in", "Paid to the client:"),
     ("own", "Recurring payments set up by the client (bank_cancel cancels one):"),
@@ -613,6 +614,10 @@ def agreements_list(store: Store, inst: Instance) -> str:
         mine = [ob for ob in rows if _group(store, inst, ob) == key]
         if mine:
             out += [head] + [f"  {agreement_line(store, ob, accounts)}" for ob in mine]
+    from townsim.town import bills
+    owed = bills.seat_lines(store, set(accounts))
+    if owed:                            # with lane B: the bills received and not yet paid (wave 2, B)
+        out += [BILLS_HEADING] + [f"  {x}" for x in owed]
     return "\n".join(out) or "Nothing in force."
 
 

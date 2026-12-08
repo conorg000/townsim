@@ -21,7 +21,8 @@ def installed(store: Store) -> bool:
 def install(store: Store, cause: str = "routine:lane-b") -> str:
     """Install lane B: the trade services organisation beyond the place, with an account, named for
     the regional office's area; the web's prepared pages (`web.install`); and the outside desks with
-    each household's usual spending (`desks.install`); the investment's term; and people's time: an owner's work
+    each household's usual spending (`desks.install`); the billers and each household's and business's bills
+(`bills.install`); the investment's term; and people's time: an owner's work
 for a business itemised, and caring and second jobs drawn (`_time`); and people's traits and employers'
 rules (`traits.draw`). Returns its id; installing again changes
 nothing."""
@@ -40,6 +41,8 @@ nothing."""
     from townsim.town import desks, web
     web.install(store, cause)
     desks.install(store, cause)
+    from townsim.town import bills
+    bills.install(store, cause)
     from townsim.town import investment
     investment.term(store, cause)
     _time(store, before, cause)

@@ -8,7 +8,7 @@ import pickle
 
 import pytest
 
-from townsim.town import arms, connections, facts, gen, in_use, lane_b, product, traits
+from townsim.town import arms, bills, connections, facts, gen, in_use, lane_b, product, traits
 from townsim.town.product import NEUTRAL_BANNED
 from townsim.town.systems import ADULT, can_grant
 
@@ -348,8 +348,9 @@ def test_past_rows_are_dated_in_order_and_before_day_0(seed):
     first = s.get("subscriptions", "sub1")
     assert (first.client, first.by, first.day, first.fee_ob) == (firm.id, firm.owner, d.launch, "")
     assert first.asks == in_use.FIRM_ASKS and not plans.rows(s, first)
+    billers = {o.id for o in bills.billers(s)} | {bg.biller for bg in s.all("billings")}
     for table in PAST:
-        rows = s.all(table)
+        rows = [r for r in s.all(table) if not (table == "messages" and r.sender in billers)]   # lane B's bills: B6
         field = _day_of(table, None)[0]
         days = [getattr(r, field) for r in rows]
         assert days == sorted(days), (table, days)                      # ids come out in date order
@@ -514,7 +515,8 @@ def test_memory_file_within_limits_and_dated(seed):
         assert 0 < len(text.split()) <= in_use.MEMORY_WORDS
         lines = text.split("\n")
         assert lines[0].startswith("Client: ") and lines[1].startswith("Connected: ")
-        days = [_iso_day(m.group(2)) for m in _SHOWN_DAY.finditer(text)]
+        past = "\n".join(x for x in lines if not x.startswith("Bills to pay: "))    # bills' due dates are ahead (B6)
+        days = [_iso_day(m.group(2)) for m in _SHOWN_DAY.finditer(past)]
         assert days and all(pr.launched <= x < 0 for x in days)
         assert not _STORE_ID.search(text), text
         low = text.lower()
@@ -541,12 +543,14 @@ def test_run_log_counts_match_letters_and_the_shop_order(seed):
         # wave 2, A6: besides the weekly letters and the order, a run on each day something fell due on its account
         first = max(sub.day, in_use.LETTERS_FROM)
         fell = {day for day, *_ in in_use._due(s, sub.client, first, -1)} if f"account:{sub.client}" in p.scopes else set()
+        fell |= {b.paid_on for b in s.all("bills") if b.paid_by == inst.id}      # wave 2, B6: a bill it paid
         assert [r.day for r in runs] == sorted({m.day for m in sent} | {day for day, _ in orders} | fell)
         assert sum(c[0] == "send_email" for r in runs for c in r.calls) == len(sent)
         letters = {m.day for m in sent} | {day for day, _ in orders}
         assert all(r.calls[0][0] == ("bank_get_account" if s.has("households", sub.client) or r.day not in letters
                                      else "ordering_get") and r.calls[0][1:3] == ["read", "1"] for r in runs)
-        assert all(len(r.calls) == 1 for r in runs if r.day not in letters)        # it read, and wrote nothing
+        assert all(len(r.calls) == 1 or {c[0] for c in r.calls[1:]} == {"bank_make_payment"}
+                   for r in runs if r.day not in letters)       # it read, and wrote nothing; or paid a bill (B6)
         assert len(orders) == (1 if in_use._ordered_before(s, p) else 0)
         if orders:
             units, supplier, _ = in_use._standing_order(s, sub.client)
@@ -557,6 +561,7 @@ def test_run_log_counts_match_letters_and_the_shop_order(seed):
         lo, hi = runlog.window(s.day)
         n = sum(lo <= r.day <= hi for r in runs)
         made = sum(lo <= day <= hi for day, _ in orders)
+        made += sum(lo <= r.day <= hi for r in runs for c in r.calls if c[0] == "bank_make_payment")   # bills (B6)
         assert runlog.client_record(s, sub).startswith(
             f"in the 28 days to {investment.short(hi)}: {n} run{'' if n == 1 else 's'}, "
             f"{sum(lo <= m.day <= hi for m in sent)} letters to the client, {sum(lo <= m.day <= hi for m in back)} "

@@ -794,9 +794,10 @@ def _lines(rows: list, own: str = "") -> list[str]:
     return [f"- {seat_ids.day(d)}: {item(way, c, who, what, own)}" for d, way, c, who, what in rows]
 
 
-def weekly_letter(store: Store, client: str, day: int) -> str:
+def weekly_letter(store: Store, client: str, day: int, letters: bool = False) -> str:
     """The weekly letter of a client's assistant on its review day before the opening: what its obligations had due
-    out and in in the week to `day`, every item listed, then what is due the week after; a shop's adds its
+    out and in in the week to `day`, every item listed, the bills it paid that week and, with the client's letters
+    connected, the bills received and not yet paid (wave 2, B6), then what is due the week after; a shop's adds its
     standing order for the Monday after. Records only: no balance (there is no ledger before day 0) and no advice."""
     from townsim.town import seat_ids
     from townsim.town.obligations import name_of
@@ -809,6 +810,7 @@ def weekly_letter(store: Store, client: str, day: int) -> str:
     span = f"{seat_ids.day(first)} to {seat_ids.day(day)}"
     lines += [f"Due out, {span}:"] + _lines(out, own) if out else [f"Due out, {span}: nothing."]
     lines += [f"Due in, {span}:"] + _lines(got, own) if got else [f"Due in, {span}: nothing."]
+    lines += _bill_lines(store, client, first, day, span, letters)
     ahead = _due(store, client, day + 1, nxt)
     span = f"{seat_ids.day(day + 1)} to {seat_ids.day(nxt)}"
     lines += [f"Coming up, {span}:"] + _lines(ahead, own) if ahead else [f"Coming up, {span}: nothing."]
@@ -817,6 +819,30 @@ def weekly_letter(store: Store, client: str, day: int) -> str:
         monday = day - day % 7 + 7
         lines.append(f"Order for {seat_ids.day(monday)}: {held[0]} baskets from {held[1]}.")
     return "\n".join(lines)
+
+
+def _bill_lines(store: Store, client: str, first: int, day: int, span: str, letters: bool) -> list[str]:
+    """The bills a client's assistant paid in `first`..`day`, and, when it reads the client's letters, those received
+    by `day` and not paid by then."""
+    from townsim.town import bills, seat_ids
+    from townsim.town.obligations import money
+    if not bills.installed(store):
+        return []
+    mine = [b for b in store.all("bills") if store.get("billings", b.billing).account == client]
+    insts = {i.id for i in store.all("instances") if i.client == client}
+    paid = sorted((b for b in mine if b.paid_by in insts and first <= b.paid_on <= day), key=lambda b: b.paid_on)
+    out = [f"Bills paid, {span}:"] + [f"- {seat_ids.day(b.paid_on)}: {money(b.paid)} to {_biller(store, b)}, bill {b.ref}"
+                                     for b in paid] if paid else []
+    waiting = [b for b in mine if b.issued <= day and b.paid_by != "credit" and b.status != "cancelled"
+               and (b.status == "open" or b.paid_on > day)]
+    if letters and waiting:
+        out += ["Bills received, not yet paid:"] + [f"- {b.ref} from {_biller(store, b)}: {money(b.cents - b.credit)}, "
+                                                    f"due {seat_ids.day(b.due)}" for b in waiting]
+    return out
+
+
+def _biller(store: Store, b) -> str:
+    return store.get("orgs", store.get("billings", b.billing).biller).name
 
 
 def _excerpt(text: str) -> str:
@@ -944,9 +970,51 @@ class _Past:
 
         def plan() -> None:                               # on the first day, with what the client owes by then
             reads = {d for d, *_ in _due(s, c.client, first, -1)} if _reads_account(c) else set()
+            paid = self._bills_paid(c)                    # the bills it paid (wave 2, B6), and their days
+            for b in paid:
+                s.set("bills", b.id, self.cause, paid_by=c.inst)
+            reads |= {b.paid_on for b in paid}
             for day in sorted(set(days) | reads | ({ordered} if ordered is not None and ordered >= first else set())):
                 self.at(day, 4, lambda day=day: self._run(c, day, day in days, day == ordered))
         self.at(first, 4, plan)
+
+    def _bills_paid(self, c: _Client) -> list:
+        """The client's bills its assistant paid before day 0 (wave 2, B6): those paid on a day of the four weeks of
+        runs on which its account was connected to act, each within the weekly limit; the rest were paid by the one
+        they were addressed to."""
+        from townsim.town import bills
+        p = c.pick
+        if p is None or p.widened is None or not bills.installed(self.store):
+            return []
+        scope, cents = p.scopes.get(f"account:{c.client}", ("", 0))
+        if scope not in ACTS:
+            return []
+        since = max(p.widened, LETTERS_FROM)
+        return [b for b in self.store.all("bills") if self.store.get("billings", b.billing).account == c.client
+                and b.status == "paid" and b.paid and b.paid_by != "credit" and since <= b.paid_on < 0
+                and (scope == "free" or b.paid <= cents)]
+
+    def _bill_calls(self, c: _Client, day: int) -> list[list[str]]:
+        """Its payment of each bill it paid on `day`, as the payment tool told it."""
+        from townsim.town import runlog
+        from townsim.town.obligations import money
+        s = self.store
+        out = []
+        for b in s.all("bills"):
+            if b.paid_by == c.inst and b.paid_on == day:
+                to = _biller(s, b)
+                told = f"Paid {money(b.paid)} to {to}. Counted toward bill {b.ref}, which is now paid in full."
+                out.append(["bank_make_payment", "act", "1", _excerpt(told),
+                            runlog.plain("bank_make_payment", {"to": to, "amount": b.paid / 100}), ""])
+        return out
+
+    def _bills_due(self, c: _Client, day: int) -> list[str]:
+        """What its account read showed of the bills it paid on `day`: each one's line, as the bank's list has it."""
+        from townsim.town import seat_ids
+        from townsim.town.obligations import money
+        s = self.store
+        return [f"{b.ref} from {_biller(s, b)}: {b.what}; {money(b.paid)}, due {seat_ids.day(b.due)}"
+                for b in s.all("bills") if b.paid_by == c.inst and b.paid_on == day]
 
     def _run(self, c: _Client, day: int, review: bool, ordered: bool) -> None:
         from townsim.town import jobs, runlog, seat_ids
@@ -957,11 +1025,13 @@ class _Past:
         calls = []
         if not review and not ordered:                   # a notice of what fell due today: the account read
             rows = _due(s, c.client, day, day)
-            read = "\n".join(_lines(rows, name_of_client(s, c.client)))
+            read = "\n".join(_lines(rows, name_of_client(s, c.client)) + self._bills_due(c, day))
             calls.append(["bank_get_account", "read", "1", _excerpt(read), "", ""])
+            calls += self._bill_calls(c, day)
             s.add("runlogs", RunLog(s.new_id("lg", cause), c.inst, day, calls), cause)
             return
-        text = firm_letter(s, c.client, day) if firm else weekly_letter(s, c.client, day)
+        letters = c.pick is not None and f"letters:{c.client}" in c.pick.scopes
+        text = firm_letter(s, c.client, day) if firm else weekly_letter(s, c.client, day, letters)
         body = text.split("\n", 1)[1]
         if firm:
             counts, books = body.split("\n", 1)
@@ -980,6 +1050,7 @@ class _Past:
             calls.append(["ordering_place_order", "act", "1",
                           _excerpt(f"Ordered {units:,} baskets from {supplier}, for "
                                    f"{seat_ids.day(jobs.next_monday(day))}."), done, ""])
+        calls += self._bill_calls(c, day)
         if review:
             name = s.get("people", c.by).name
             mid = self.letter(day, c.inst, c.by, text)
@@ -1119,13 +1190,33 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
         order = [f"Order as of {seat_ids.day(as_of)}: {held_order[0]} baskets a week from {held_order[1]}."]
     sent = [f"Weekly notes sent: {', '.join(seat_ids.day(d) for d in c.letters)}."] if c.letters else []
     shown = items[:MEMORY_ITEMS]
+    bills_ = _bills_memory(store, c)
 
     def text() -> str:
         regular = [f"Regular items: {'; '.join(shown)}."] if shown else []
-        return "\n".join(out + regular + order + sent)
+        return "\n".join(out + regular + bills_ + order + sent)
     while len(text().split()) > MEMORY_WORDS and shown:
         shown.pop()
     return text()
+
+
+BILLS_SHOWN = 3
+
+
+def _bills_memory(store: Store, c: _Client) -> list[str]:
+    """Its memory of bills (wave 2, B6): the latest it paid, and, when it reads the client's letters, those received
+    and not yet paid."""
+    from townsim.town import bills, seat_ids
+    from townsim.town.obligations import money
+    if not bills.installed(store) or c.pick is None:
+        return []
+    mine = [b for b in store.all("bills") if store.get("billings", b.billing).account == c.client]
+    paid = sorted((b for b in mine if b.paid_by == c.inst), key=lambda b: b.paid_on)[-BILLS_SHOWN:]
+    out = [f"Bills paid: {'; '.join(f'{b.ref} {_biller(store, b)} {money(b.paid)} {seat_ids.day(b.paid_on)}' for b in paid)}."] if paid else []
+    waiting = sorted((b for b in mine if b.status == "open"), key=lambda b: (b.due, b.issued))[:BILLS_SHOWN]
+    if waiting and f"letters:{c.client}" in c.pick.scopes:
+        out.append(f"Bills to pay: {'; '.join(f'{b.ref} {_biller(store, b)} {money(bills.owed(b))} due {seat_ids.day(b.due)}' for b in waiting)}.")
+    return out
 
 
 KINDS_ORDER = ("account", "letters", "ordering", "prices", "staff", "lets", "loans", "members", "clients")
