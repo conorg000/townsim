@@ -542,3 +542,32 @@ def test_every_fixed_text_of_the_past_is_neutral():
         s = opened(seed)
         for m in s.all("messages"):
             assert not BANNED.search(m.text) and not [w for w in NEUTRAL_BANNED if w in f" {m.text.lower()} "], m.text
+
+
+# --- Group 3, the orchestrator's ruling 1: a shop's ordering limit covers its standing order ------------------------
+
+def test_a_shops_ordering_limit_covers_its_order_and_it_has_the_past_act_on_seeds_1_to_30():
+    acting = 0
+    for seed in range(1, 31):
+        s = opened(seed)
+        firm = product.firm(s).id
+        for sub in s.all("subscriptions"):
+            if sub.client == firm or s.has("households", sub.client):
+                continue
+            cn = connections.connection_on(s, sub.instance, f"ordering:{sub.client}")
+            assert cn is not None, (seed, sub.client)
+            if cn.scope == "read":
+                continue
+            acting += 1
+            units, supplier, cents = in_use._standing_order(s, sub.client)
+            if cn.scope == "limit":
+                assert cn.weekly_cents >= in_use.order_floor(s, sub.client) >= cents * in_use.ORDER_HEADROOM, seed
+                assert cn.weekly_cents % in_use.ORDER_ROUND == 0 or cn.weekly_cents > in_use.order_floor(s, sub.client)
+            orders = [c for r in runlog.runs_of(s, sub.instance) for c in r.calls if c[0] == "ordering_place_order"]
+            assert len(orders) == 1 and orders[0][1:3] == ["act", "1"], (seed, sub.client)
+            assert orders[0][4] == f"ordered {units} baskets a week from {supplier}"
+            inst = s.get("instances", sub.instance)
+            assert f"Order as of " in inst.notes and "Ordering (" in inst.notes
+            asked = sub.asks if cn.since == sub.day else inst.notes
+            assert "order" in asked, (seed, asked)
+    assert acting >= 30

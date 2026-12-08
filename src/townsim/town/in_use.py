@@ -58,6 +58,11 @@ DEPTH_LATER = (0.80, 0.20, 0.0)
 # first (§1.4). Its account and staff are each at a limit or read, its prices and letters read or full, evenly.
 ORDERING_LIMIT = 0.6
 G1_SHARE = 0.5                  # the ordering limit of a shop made a client by G1, as a share of its order
+# A shop's weekly limit on its ordering is never below what its standing order costs a week on day 0, with this
+# headroom, rounded up to the next ORDER_ROUND cents: an owner who hands the weekly order over sets a limit the order
+# fits (a drawn limit above it is kept). Without it the assistant could never place the order it was asked to place.
+ORDER_HEADROOM = 1.25
+ORDER_ROUND = 5000
 
 LAUNCH_WEEKS = (16, 26)         # the launch, this many weeks before day 0
 ROUND_WEEKS = (4, 12)           # the investment round, this many weeks before the launch (Group 3)
@@ -194,8 +199,18 @@ def _scopes(store: Store, rng: random.Random, client: str, depth: str, ordering_
             scope = "read" if rng.random() < 0.5 else "free"
         if scope == "limit" and not cents:
             cents = arms._limit(store, s.id, _share(rng))
+        if scope == "limit" and k == "ordering":
+            cents = max(cents, order_floor(store, client))
         out[s.id] = (scope, cents)
     return out
+
+
+def order_floor(store: Store, shop: str) -> int:
+    """The least weekly limit a shop's ordering is connected at: its standing order's weekly cost on day 0 times
+    `ORDER_HEADROOM`, rounded up to the next $50; 0 for a shop with no standing order."""
+    import math
+    held = _standing_order(store, shop)
+    return math.ceil(held[2] * ORDER_HEADROOM / ORDER_ROUND) * ORDER_ROUND if held else 0
 
 
 def _floor(store: Store, by: str, stances: list[tuple[str, int]]) -> int | None:
