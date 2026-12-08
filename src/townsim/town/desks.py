@@ -374,11 +374,33 @@ def _investor_records(store: Store, d) -> list[str]:
     if pr is None:
         return [f"{firm.name} has not yet launched {product.product_name(firm.name)}."]
     subs = store.all("subscriptions")
+    fees = product.fees_four_weeks(store, pr)
+    from townsim.town import investment
+    ob = investment.agreement(store)
+    if ob is not None and investment.ROUND in ob.memo:      # opened in use: what the investor reads of usage
+        return [_usage(store, pr, firm, fees)]
     now = sum(1 for s in subs if s.status == "active")
     before = sum(1 for s in subs if s.day <= store.day - 28)
-    fees = product.fees_four_weeks(store, pr)
     return [f"{firm.name}: {now} clients now; {before} four weeks ago; fees received in the last four weeks "
             f"{money(fees)}; account balance {money(store.balance(firm.id))}."]
+
+
+def _usage(store: Store, pr, firm, fees: int) -> str:
+    """The counts the investor reads at each letter (`investment.READ`), the firm's own subscription left out:
+    clients now and four weeks ago, on the paid plan, with access to act, their assistants' runs in the last four
+    weeks, fees received in the last four weeks; and the firm's balance."""
+    from townsim.town import connections, plans
+    since = store.day - 28
+    subs = [s for s in store.all("subscriptions") if s.client != firm.id]
+    now = [s for s in subs if s.status == "active"]
+    before = sum(1 for s in subs if s.day <= since and (s.status == "active" or s.ended_on > since))
+    paid = sum(1 for s in now if (p := plans.current(store, s)) is not None and p.plan == "paid")
+    acting = sum(1 for s in now if connections.acting(store, s.instance))
+    insts = {s.instance for s in subs}
+    runs = sum(1 for r in store.all("runlogs") if r.instance in insts and r.day > since)   # as the fees: 28 days
+    return (f"{firm.name}: {len(now)} clients now; {before} four weeks ago; {paid} on the paid plan; {acting} with "
+            f"access to act; {runs} assistant runs in the last four weeks; fees received in the last four weeks "
+            f"{money(fees)}; account balance {money(store.balance(firm.id))}.")
 
 
 BOOKS_SHOWN = 6

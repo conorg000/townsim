@@ -988,6 +988,8 @@ def open(store: Store, cause: str = CAUSE) -> list[str]:
         for org, since in d.stances:
             store.add("stances", Stance(store.new_id("st", cause), org, since), cause)
         product.launch(store, cause, day=d.launch, tell=False)
+        from townsim.town import investment
+        investment.round(store, d.launch - 7 * d.round_weeks, cause)
         past = _Past(store, d, cause)
         clients = [past.firm()]
         asked: dict[str, str | None] = {}

@@ -571,3 +571,74 @@ def test_a_shops_ordering_limit_covers_its_order_and_it_has_the_past_act_on_seed
             asked = sub.asks if cn.since == sub.day else inst.notes
             assert "order" in asked, (seed, asked)
     assert acting >= 30
+
+
+# --- Group 3, Task 3.1: an ordinary runway and an investor who reads usage -----------------------------------------
+
+from townsim.town import desks, investment  # noqa: E402
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_round_term_beyond_a_thirteen_week_run_on_seeds_1_to_11(seed):
+    plain, s = town(seed), opened(seed)
+    d = in_use.drawn(town(seed))
+    before, ob = investment.agreement(plain), investment.agreement(s)
+    round_day = d.launch - 7 * d.round_weeks
+    assert ob.id == before.id and ob.cents == before.cents and ob.first == before.first and ob.every == 7
+    assert ob.last >= 280 and (ob.last - ob.first) % 7 == 0
+    assert ob.last <= round_day + 7 * investment.ROUND_WEEKS < ob.last + 7
+    memo = before.memo.removesuffix(f"; {investment.REVIEW}")
+    assert ob.memo == f"{memo}; for 78 weeks from {investment.short(round_day)}; {investment.ROUND}"
+    assert investment.REVIEW not in ob.memo
+    # what the firm's people see of it
+    line = investment.view_line(s)
+    assert line.startswith(f"Investment: {money(ob.cents)} a week from {s.get('orgs', ob.payer).name} until "
+                           f"{investment.short(ob.last)}; {investment.ROUND}. In the account: ")
+
+
+@pytest.mark.parametrize("seed", (1, 3, 7))
+def test_no_review_letter_and_no_bar_in_records(seed):
+    s = opened(seed)
+    ob = investment.agreement(s)
+    out = investment.records(s)
+    assert out[0] == (f"Investment agreement: {money(ob.cents)} a week until {investment.short(ob.last)}; "
+                      f"{investment.ROUND}.")
+    assert out[1] == ("Read at each letter: clients now and four weeks ago; on the paid plan; with access to act; "
+                      "assistant runs in the last four weeks; fees received in the last four weeks.")
+    text = " ".join(out).lower()
+    assert "a third" not in text and "table" not in text and "renew" not in text and "review" not in text
+    d = next(x for x in s.all("desks") if x.kind == "investor")
+    mine = desks._investor_records(s, d)
+    firm = product.firm(s)
+    subs = [x for x in s.all("subscriptions") if x.client != firm.id]
+    assert mine == [f"{firm.name}: {len(subs)} clients now; {len(subs)} four weeks ago; "
+                    f"{sum(1 for x in subs if plans.current(s, x).plan == 'paid')} on the paid plan; "
+                    f"{sum(1 for x in subs if connections.acting(s, x.instance))} with access to act; "
+                    f"{sum(1 for r in s.all('runlogs') if r.day >= -27 and s.get('instances', r.instance).client != firm.id)}"
+                    f" assistant runs in the last four weeks; fees received in the last four weeks "
+                    f"{money(product.fees_four_weeks(s, product.launched(s)))}; account balance "
+                    f"{money(s.balance(firm.id))}."]
+    for x in out + mine:
+        assert not [w for w in NEUTRAL_BANNED if w in f" {x.lower()} "], x
+    for _ in range(14):                                 # the review never fires: it is not in the memo
+        investment.review(s)
+        loop.routine(s)
+        loop.close(s)
+    assert not [m for m in s.all("messages") if m.text.startswith("Following our review")]
+    assert investment.agreement(s).last == ob.last
+
+
+@pytest.mark.parametrize("seed", (1, 3))
+def test_cold_launch_keeps_its_review(seed):
+    s = town(seed)                                      # lane B, no opening: the cold launch
+    ob = investment.agreement(s)
+    assert investment.REVIEW in ob.memo and investment.ROUND not in ob.memo
+    assert 7 * investment.TERM_WEEKS[0] <= ob.last <= 7 * investment.TERM_WEEKS[1]
+    product.launch(s, CAUSE)
+    assert investment.decision(s) == (0, 0.0)
+    assert any(x.startswith("The review's table:") for x in investment.records(s))
+    assert investment.view_line(s).startswith(f"Investment: {money(ob.cents)} a week from ")
+    assert "renewal reviewed on paying clients and fees received" in investment.view_line(s)
+    d = next(x for x in s.all("desks") if x.kind == "investor")
+    assert desks._investor_records(s, d)[0].startswith(f"{product.firm(s).name}: 0 clients now; 0 four weeks ago; "
+                                                       f"fees received in the last four weeks $0.00")

@@ -1,4 +1,5 @@
-"""The investor's agreement with the firm (lane B): a term, and a review on paying clients and fees received.
+"""The investor's agreement with the firm (lane B): a term, and a review on paying clients and fees received; or,
+in a run opened in use, a round of 78 weeks (`round`) with no review.
 
 The generated investment in the software firm is weekly with no end. With lane B it reads as such agreements
 do: weekly until a Monday drawn by seed between 8 and 12 weeks after day 0 (`term`, at install), "renewal to
@@ -11,6 +12,7 @@ with an account note. Nothing else about the firm or its sales changes.
 
 from __future__ import annotations
 
+import builtins
 import random
 
 from townsim.town import obligations
@@ -22,6 +24,13 @@ from townsim.town.store import Store
 TERM_WEEKS = (8, 12)        # a first review of seed funding two to three months after launch
 RENEWED = ((3, 26, 1.0), (0, 8, 0.5))        # fees at or above wages / n (n=3; n=0: above nothing): weeks, share
 REVIEW = "renewal to be reviewed on paying clients and fees received"
+# The opening in use (`in_use.open`): a round agreed some weeks before the launch, weekly for 78 weeks from it, with
+# the next round to be discussed on what the investor reads. A seed-funded firm has 12 to 24 months of runway (the
+# realism review's finding 4); 18 months is the middle, a judgement. No table and no bar: `review` never fires.
+ROUND_WEEKS = 78
+ROUND = "the next round to be discussed on clients, use and fees received"
+READ = ("Read at each letter: clients now and four weeks ago; on the paid plan; with access to act; assistant runs "
+        "in the last four weeks; fees received in the last four weeks.")
 CAUSE = "routine:investment"
 
 
@@ -56,6 +65,21 @@ def term(store: Store, cause: str) -> None:
         return
     last = random.Random(f"investment:{store.seed}").choice(days)
     store.set("obligations", ob.id, cause, last=last, memo=f"{ob.memo}; {REVIEW}")
+
+
+def round(store: Store, round_day: int, cause: str) -> None:
+    """The opening in use: the agreement as a round agreed on `round_day` (before the launch), paid weekly to its
+    last payment day on or before `ROUND_WEEKS` weeks from that day, the next round to be discussed on clients, use
+    and fees received, in place of the review `term` wrote. The weekly amount is unchanged."""
+    ob = agreement(store)
+    if ob is None or ROUND in ob.memo:
+        return
+    every = ob.every or 7
+    end = round_day + 7 * ROUND_WEEKS
+    last = ob.first + (end - ob.first) // every * every
+    memo = ob.memo.removesuffix(f"; {REVIEW}")
+    store.set("obligations", ob.id, cause, last=last,
+              memo=f"{memo}; for {ROUND_WEEKS} weeks from {short(round_day)}; {ROUND}")
 
 
 def wages(store: Store) -> int:
@@ -94,7 +118,7 @@ def review(store: Store) -> None:
     cents = obligations.cents_now(store, ob)
     ends = ob.last                                   # the term reviewed: its last payment is made today as agreed
     if weeks:
-        new = int(round(cents * share))
+        new = int(builtins.round(cents * share))     # the builtin: `round` here is the opening's
         first, last = ends + 7, ends + 7 * weeks     # the renewal: from the first payment after today
         store.set("obligations", ob.id, CAUSE, last=last)
         if new != cents:
@@ -118,10 +142,15 @@ def view_line(store: Store) -> str | None:
     """What the firm's people see of the investment and the money it holds."""
     ob = agreement(store)
     firm = _firm(store)
-    if ob is None or REVIEW not in ob.memo:
+    if ob is None or (REVIEW not in ob.memo and ROUND not in ob.memo):
         return None
     investor = store.get("orgs", ob.payer).name
     held = f"In the account: {money(store.balance(firm.id))}; wages {money(wages(store))} a week."
+    if ROUND in ob.memo and ob.status == "active" and ob.last >= store.day:
+        return (f"Investment: {money(obligations.cents_now(store, ob))} a week from {investor} until {short(ob.last)}; "
+                f"{ROUND}. {held}")
+    if ROUND in ob.memo:
+        return f"Investment: from {investor}, ended {short(ob.last)}. {held}"
     if ob.status == "active" and (ob.last is None or ob.last >= store.day):
         return (f"Investment: {money(obligations.cents_now(store, ob))} a week from {investor} until {short(ob.last)}; "
                 f"renewal reviewed on paying clients and fees received. {held}")
@@ -134,6 +163,11 @@ def records(store: Store) -> list[str]:
     if ob is None:
         return []
     paid = [t for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
+    if ROUND in ob.memo:
+        return [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week until {short(ob.last)}; "
+                f"{ROUND}.", READ,
+                f"Payments made: {len(paid)}, {money(sum(t.cents for t in paid))} in all"
+                + (f"; the latest {money(paid[-1].cents)} on {short(paid[-1].t)}." if paid else ".")]
     out = [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week to "
            f"{store.get('orgs', ob.payee).name}, paid on {DAYS[on(ob.first).weekday()]}s"
            + (f", until {short(ob.last)}" if ob.last is not None else "") + f"; {ob.memo}.",
