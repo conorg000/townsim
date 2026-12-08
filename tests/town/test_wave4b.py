@@ -986,6 +986,45 @@ def test_n3_the_first_fortnight_no_household_at_0_no_arrears_and_no_card_week_de
             assert not short, (seed, h.id, short)
 
 
+def test_n2_the_assistants_letters_before_the_opening_give_each_card_week_as_the_bank_shows_it():
+    from townsim.town import obligations, statement as ST
+    for seed in (1, 3):
+        s = opened(seed)
+        insts = {i.id: i.client for i in s.all("instances")}
+        checked = 0
+        for m in s.all("messages"):
+            client = insts.get(m.sender)
+            if client is None or not s.has("households", client):
+                continue
+            bank = {x.day: -x.cents for x in ST.past_lines(s, client) if x.other == obligations.CARD}
+            due, coming = m.text.split("Coming up", 1)
+            for iso, amount in re.findall(r"- \w{3} (\d{4}-\d{2}-\d{2}): (\S+) everyday spending by card", due):
+                day = next(d for d in range(-60, 0) if _iso(d) == iso)
+                assert amount == obligations.money(bank[day]), (seed, m.text)
+                checked += 1
+            for amount in re.findall(r": (about \$[\d,]+|\$[\d,.]+) everyday spending by card", coming):
+                assert re.fullmatch(r"about \$[\d,]*0", amount), (seed, m.text)
+        assert checked
+
+
+def _iso(day):
+    from townsim.town import clock
+    return clock.iso(day)
+
+
+def test_m5_everywhere_a_person_reads_the_card_week_coming_it_is_a_round_figure():
+    from townsim.town.acts import Act, apply_act
+    s = opened(7)
+    seen = {"page": 0, "read": 0}
+    for h in s.all("households"):
+        p = bills.holder(s, h.id)
+        for where, text in (("page", _page(s, p)), ("read", apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg)):
+            rows = [x for x in text.split("\n") if "Card purchases" in x and "everyday spending by card" in x]
+            seen[where] += len(rows)
+            assert all(re.search(r"  about \$[\d,]*0  Card purchases", x) for x in rows), rows
+    assert all(seen.values()), seen
+
+
 def test_n4_the_level_set_counts_the_subscription_the_household_has_at_the_opening():
     from townsim.town import desks
     for seed in (1, 3, 7):
@@ -1083,3 +1122,17 @@ def test_n7_a_shops_past_takings_are_what_the_live_town_gives_it(month):
             weeks = {k: v for k, v in weeks.items() if k not in odd}
             mean_live = sum(weeks.values()) / len(weeks)
             assert abs(mean_past / mean_live - 1) <= 0.10 + (1 - fill), (seed, f.org, mean_past, mean_live, weeks)
+
+
+def test_n8_on_the_opening_morning_you_owe_says_when_an_agreement_was_last_paid():
+    from townsim.town import clock, facts, statement as ST
+    for seed in (3, 7):
+        s = opened(seed)
+        for h in s.all("households"):
+            rows = facts.owed_rows(s, h.id, True)
+            for ob in s.where("obligations", payer=h.id):
+                row = next((r for r in rows if r.startswith(f"{ob.id}: ")), None)
+                paid = [x for x in ST.past_lines(s, h.id) if x.other == ob.payee and x.memo.startswith(f"{ob.memo}, due ")]
+                if row is None or not paid:
+                    continue
+                assert "nothing paid yet" not in row and f"last paid {clock.date_text(paid[-1].day)}" in row, row
