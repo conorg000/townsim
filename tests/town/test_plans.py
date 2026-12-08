@@ -89,7 +89,7 @@ def test_connecting_starts_the_paid_plan_with_its_free_weeks_and_bills_every_fou
     _days(s, 28)
     assert [t.cents for t in _to_firm(s)] == [10000, 10000]
     assert product._terms_line(s, s.get("products", "pr1"), _sub(s)) == \
-        "paid plan since Monday 9 March: $100.00 every 4 weeks"
+        "paid plan since Monday 9 March: free until Sunday 5 April, then $100.00 every 4 weeks"   # kept once passed (wave 4, A4)
 
 
 def test_with_nothing_connected_the_client_returns_to_the_free_plan_after_the_period_paid():

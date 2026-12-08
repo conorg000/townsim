@@ -665,6 +665,10 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
 def fees_received(store: Store, pr: Product, since: int | None = None) -> int:
     """The fees collected into the firm from day `since` (all, when None), with those received before the opening
     morning (`pastfees`, the opening in use)."""
+    if lane_b_on(store):            # by subscription, hand payments toward a fee included (wave 4, A4)
+        from townsim.town.firm_money import fee_receipts
+        return sum(c for sub in store.all("subscriptions") if sub.product == pr.id
+                   for d, c in fee_receipts(store, sub) if since is None or d >= since)
     total = sum(f.cents for f in store.all("pastfees") if since is None or f.day >= since)
     for t in store.ledger.transfers:
         if t.dst != pr.org or (since is not None and t.t < since) or not t.cause.startswith("routine:collect:"):
@@ -695,7 +699,7 @@ def client_line(store: Store, pr: Product, sub: Subscription) -> str:
     words = plans.words(store, sub) if sub.status == "active" else None
     if words is not None:
         out.append(f"{plan}, {words}")
-        out.append(f"fees received {money(firm_money.fees_from(store, sub))}")
+        out.append(f"fees received {_fees_text(store, sub)}")
         ob = store.get("obligations", sub.fee_ob) if sub.fee_ob else None
         nxt = obligations.instalment_days(ob, store.day, 1) if ob is not None and ob.status in obligations.SCHEDULED else []
         if nxt and lane_b_on(store):                # what is still to be taken on it, after anything paid ahead
@@ -704,7 +708,7 @@ def client_line(store: Store, pr: Product, sub: Subscription) -> str:
         if nxt:
             out.append(f"next fee {money(_fee_left(store, ob, nxt[0]))} on {date_text(nxt[0])}")
     elif plans.current(store, sub) is not None:
-        out.append(f"fees received {money(firm_money.fees_from(store, sub))}")
+        out.append(f"fees received {_fees_text(store, sub)}")
     elif not sub.fee_ob:
         out.append("no fee")
     else:
@@ -712,13 +716,22 @@ def client_line(store: Store, pr: Product, sub: Subscription) -> str:
         trial = sub.day + 7 * pr.free_weeks - 1
         out.append(f"{plan} plan, {money(obligations.cents_now(store, ob))} {period(pr)}")
         out.append(f"trial {'ends' if store.day <= trial else 'ended'} {date_text(trial)}")
-        out.append(f"fees received {money(firm_money.fees_from(store, sub))}")
+        out.append(f"fees received {_fees_text(store, sub)}")
         nxt = obligations.instalment_days(ob, store.day, 1) if ob.status == "active" else []
         if sub.status == "active" and nxt:
             out.append(f"next fee {money(_fee_left(store, ob, nxt[0]))} on {date_text(nxt[0])}")
     if sub.status != "active":
         out.append(f"ended {date_text(sub.ended_on)}")
     return "; ".join(out)
+
+
+def _fees_text(store: Store, sub) -> str:
+    """The fees received on a subscription, with lane B each with its date (wave 4, A4)."""
+    from townsim.town import firm_money
+    if not lane_b_on(store):
+        return money(firm_money.fees_from(store, sub))
+    got = firm_money.fee_receipts(store, sub)
+    return money(sum(c for _, c in got)) + firm_money.receipts_text(got)
 
 
 def lane_b_on(store: Store) -> bool:

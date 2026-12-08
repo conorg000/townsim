@@ -42,8 +42,10 @@ def firm_of(store: Store, account: str) -> bool:
 
 def fees_from(store: Store, sub) -> int:
     """What the firm received in fees on a subscription: before the opening morning (`pastfees`, the opening in
-    use), then collected."""
-    from townsim.town import plans
+    use), then collected; with lane B also what was paid by hand toward a fee (`fee_receipts`)."""
+    from townsim.town import lane_b, plans
+    if lane_b.installed(store):
+        return sum(c for _, c in fee_receipts(store, sub))
     obs = set(plans.fee_obligations(store, sub))
     if not obs:
         return 0
@@ -54,6 +56,47 @@ def fees_from(store: Store, sub) -> int:
             if store.has("dues", due) and store.get("dues", due).obligation in obs:
                 total += t.cents
     return total
+
+
+def fee_receipts(store: Store, sub) -> list[tuple[int, int]]:
+    """Each fee the firm received on a subscription, (day, cents), in order of day (wave 4, A4): those before the
+    opening morning (`pastfees`); each collected on its day; and what was paid by hand toward a fee due (a request
+    accepted, a payment naming it), on the day of the payment whose memo says it was counted toward that due (the
+    due's own day when none does). Every page that counts the firm's fees counts these, so they agree."""
+    from townsim.town import plans
+    from townsim.town.clock import date_text
+    out = [(f.day, f.cents) for f in store.all("pastfees") if f.subscription == sub.id]
+    obs = [store.get("obligations", o) for o in plans.fee_obligations(store, sub)]
+    if not obs:
+        return sorted(out)
+    payee = obs[0].payee
+    collected: dict[str, list] = {}
+    by_hand = []
+    for t in store.ledger.transfers:
+        if t.dst != payee:
+            continue
+        if t.cause.startswith("routine:collect:"):
+            collected.setdefault(t.cause.removeprefix("routine:collect:"), []).append(t)
+        elif " (counted toward " in t.memo:
+            by_hand.append(t)
+    for ob in obs:
+        for due in store.where("dues", obligation=ob.id):
+            if due.paid <= 0:
+                continue
+            took = collected.get(due.id, [])
+            out += [(t.t, t.cents) for t in took]
+            left = due.paid - sum(t.cents for t in took)
+            if left > 0:
+                part = f"{ob.memo} due {date_text(due.day)}"
+                days = [t.t for t in by_hand if t.src == ob.payer and part in t.memo]
+                out.append((min(days) if days else due.day, left))
+    return sorted(out)
+
+
+def receipts_text(receipts: list[tuple[int, int]]) -> str:
+    """` ($100.00 on Thursday 25 December, $24.00 on Monday 2 March)`, or "" for none."""
+    from townsim.town.clock import date_text
+    return f" ({', '.join(f'{money(c)} on {date_text(d)}' for d, c in receipts)})" if receipts else ""
 
 
 def refunded(store: Store, sub) -> int:

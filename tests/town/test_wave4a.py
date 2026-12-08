@@ -175,3 +175,43 @@ def test_a3_accepting_pays_no_more_than_is_owed_on_it_then():
     assert got.ok, got.msg
     assert before - s.balance("h3") == 1400, got.msg
     assert "$14.00" in got.msg and "not taken" in got.msg, got.msg
+
+
+# --- A4: a plan's history stays true --------------------------------------------------------------------------------
+
+def test_a4_the_plan_keeps_its_free_weeks_after_they_have_passed():
+    """Seed 3, Oak Street Grocery (sub2): paid plan from day -95, its first four weeks free (to day -68). The u3d client
+    record dropped the free month once it had passed, so three $100 fees read as four periods: "$400 implied"."""
+    from townsim.town import plans
+    from townsim.town.clock import date_text
+    s = opened(3)
+    sub = s.get("subscriptions", "sub2")
+    assert plans.words(s, sub) == (f"paid plan since {date_text(-95)}: free until {date_text(-68)}, then $100.00 "
+                                   f"every 4 weeks")
+
+
+def test_a4_the_client_record_lists_the_fees_received_with_their_dates():
+    from townsim.town import product
+    from townsim.town.clock import date_text
+    s = opened(3)
+    line = product.client_line(s, product.launched(s), s.get("subscriptions", "sub2"))
+    assert (f"fees received $300.00 ($100.00 on {date_text(-67)}, $100.00 on {date_text(-39)}, $100.00 on "
+            f"{date_text(-11)})") in line, line
+
+
+def test_a4_a_fee_paid_by_hand_is_a_fee_received_on_every_page_that_counts_them():
+    """rq58: a fee paid on a request, not collected, was missing from the client record but not from the bank's."""
+    from townsim.town import firm_money, in_use, product
+    from townsim.town.clock import date_text
+    s = opened(3)
+    pr = product.launched(s)
+    sub = s.get("subscriptions", "sub5")
+    before = product.fees_received(s, pr)
+    out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
+    rq = out.msg.split("(")[1].split(")")[0]
+    assert _do(s, "p8", "answer", request=rq, answer="accept").ok
+    assert firm_money.fees_from(s, sub) == 2400
+    assert product.fees_received(s, pr) == before + 2400
+    assert product.fees_received(s, pr, 0) == 2400
+    assert f"fees received $24.00 ($24.00 on {date_text(0)})" in product.client_line(s, pr, sub)
+    assert f"{money(before + 2400)} in all" in in_use.client_records(s)

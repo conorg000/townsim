@@ -171,7 +171,7 @@ def words(store: Store, sub) -> str | None:
         return "free plan, no fee"
     price = f"{money(obligations.cents_now(store, store.get('obligations', p.fee_ob)))} {_period(store, sub)}"
     out = f"paid plan since {date_text(p.day)}: " + (
-        f"free until {date_text(p.free_until)}, then {price}" if p.free_until >= store.day else price)
+        f"free until {date_text(p.free_until)}, then {price}" if p.free_until >= p.day else price)   # kept once passed (A4)
     if p.back_on >= 0:
         out += f"; to the free plan from {date_text(p.back_on)}"
     return out
