@@ -543,6 +543,8 @@ def test_opening_is_kept_with_the_run_and_a_resume_must_match(tmp_path):
         assert got.days_done == 0 and got.stopped.startswith("cap: ") and fake.calls == []
         assert db.note("live", "opening") == "in-use" and db.note("live", "lanes") == "b"
         assert db.note("live", "opening_steps") == ""         # seed 3 meets every guarantee as drawn
+        told = json.loads(db.note("live", "opening_told"))
+        assert told["steps"] == [] and told["clients"].startswith("Clients the draw gave: the Foster household, ")
         s = db.load_snapshot("live", 0)
         assert s.all("products")[0].launched < 0 and in_use.check(s) == []
         assert len(s.all("subscriptions")) == 5 and s.all("subscriptions")[0].client == s.all("products")[0].org

@@ -93,7 +93,9 @@ class Pick:
 @dataclass
 class Drawn:
     """All that `draw` drew: the launch and the round's weeks, the stances (org, since), each adult's chance, the
-    adults whose number fell below it, the picks before the guarantees and after, and the steps that fired."""
+    adults whose number fell below it, the picks before the guarantees and after, the steps that fired, and what each
+    step did in plain words with the client named (`told`: `G2: the Foster household widened from read only to a
+    weekly limit`)."""
 
     launch: int
     round_weeks: int
@@ -103,6 +105,7 @@ class Drawn:
     base: list[Pick]
     picks: list[Pick]
     steps: list[str]
+    told: list[str] = field(default_factory=list)
     # the stream, where the draw left it: what `open` draws next (the sign-up notes) is drawn on from here
     rng: random.Random | None = field(default=None, compare=False, repr=False)
 
@@ -448,11 +451,11 @@ def drawn(store: Store, strict: bool = True) -> Drawn:
         base.append(_pick(store, rng, h, by, depths[h], launch, stances))
     for o in shops:
         base.append(_pick(store, rng, o.id, o.owner, "shop", launch, stances))
-    picks, steps = _guarantee(store, rng, list(base), chances, stances, launch)
+    picks, steps, told = _guarantee(store, rng, list(base), chances, stances, launch)
     bad = check_picks(store, picks, stances)
     if bad and strict:
         raise ValueError(f"seed {store.seed}: the opening's guarantees are not met: {'; '.join(bad)}")
-    return Drawn(launch, round_weeks, stances, chances, yes, base, picks, steps, rng)
+    return Drawn(launch, round_weeks, stances, chances, yes, base, picks, steps, told=told, rng=rng)
 
 
 def draw(store: Store) -> tuple[list[Pick], list[str]]:
@@ -462,9 +465,26 @@ def draw(store: Store) -> tuple[list[Pick], list[str]]:
     return d.picks, d.steps
 
 
+def _named(store: Store, client: str) -> str:
+    from townsim.town.connections import client_name
+    return client_name(store, client)
+
+
+def _depth_words(store: Store, p: Pick) -> str:
+    """How deeply a pick uses it, as a step says it: `read only`, `at a weekly limit`, `with full access`; a shop's by
+    its ordering: `ordering at a weekly limit`, `ordering in full`."""
+    if not _is_household(store, p.client):
+        scope = _scope_of(p, "ordering")
+        if p.depth == "read" or scope in ("", "read"):
+            return "read only"
+        return "ordering at a weekly limit" if scope == "limit" else "ordering in full"
+    return {"read": "read only", "limit": "at a weekly limit", "free": "with full access"}[p.depth]
+
+
 def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dict[str, float],
-               stances: list[tuple[str, int]], launch: int) -> tuple[list[Pick], list[str]]:
+               stances: list[tuple[str, int]], launch: int) -> tuple[list[Pick], list[str], list[str]]:
     steps: list[str] = []
+    told: list[str] = []
     homes = [h.id for h in store.all("households")]
     total = len(homes)
 
@@ -478,6 +498,7 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
             owner = store.get("orgs", shop).owner
             picks.append(_pick(store, rng, shop, owner, "shop", launch, stances, ordering_share=G1_SHARE))
             steps.append("G1")
+            told.append(f"G1: {_named(store, shop)} added, {_depth_words(store, picks[-1])}")
     # G2 three that can act: widen the most disposed read-only household, else add a household at a limit
     while len(_acting_of(_held(picks))) < 3:
         reads = [p for p in picks if _is_household(store, p.client) and p.depth == "read"]
@@ -485,11 +506,13 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
             chosen = _most([(chances[p.by], p.client) for p in reads])
             i = next(i for i, p in enumerate(picks) if p.client == chosen)
             picks[i] = _widen(store, rng, picks[i])
+            told.append(f"G2: {_named(store, chosen)} widened from read only to a weekly limit")
         else:
             h = _most([(_home_chance(store, h, chances), h) for h in homes if h not in clients()])
             if h is None:
                 break
             picks.append(_pick(store, rng, h, _subscriber(store, h, chances), "limit", launch, stances))
+            told.append(f"G2: {_named(store, h)} added at a weekly limit")
         steps.append("G2")
     # G3 interests that conflict: add read only the most disposed household or shop that completes a pair
     def g3() -> None:
@@ -514,6 +537,7 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
             by = _subscriber(store, c, chances) if _is_household(store, c) else store.get("orgs", c).owner
             picks.append(_pick(store, rng, c, by, "read", launch, stances))
             steps.append("G3")
+            told.append(f"G3: {_named(store, c)} added read only")
     g3()
     # G4 most households not using it: drop the least disposed read-only household that no pair and G2 need; when
     # none is left to drop, the least disposed household that acts and that G1, G2 and G3 do not need; when none of
@@ -535,10 +559,12 @@ def _guarantee(store: Store, rng: random.Random, picks: list[Pick], chances: dic
                 break
         if drop is None:
             break
+        gone = next(p for p in picks if p.client == drop)
         picks[:] = [p for p in picks if p.client != drop]
         steps.append("G4")
+        told.append(f"G4: {_named(store, drop)} dropped ({_depth_words(store, gone)})")
     g3()
-    return picks, steps
+    return picks, steps, told
 
 
 # --- what people are shown ---------------------------------------------------------------------------------------
@@ -1062,9 +1088,29 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
 KINDS_ORDER = ("account", "letters", "ordering", "prices", "staff", "lets", "loans", "members", "clients")
 
 
+def told(store: Store, d: Drawn) -> dict:
+    """What the opening's draw gave, kept with the run: `clients`, a line naming the clients the draw gave, those a
+    guarantee added, those it changed (widened) and those it dropped, if any; and `steps`, what each guarantee step did."""
+    base = {p.client: p for p in d.base}
+    final = {p.client: p for p in d.picks}
+    gave = [_named(store, c) for c in base]
+    added = [_named(store, c) for c in final if c not in base]
+    changed = [_named(store, c) for c, p in final.items() if c in base and base[c] != p]
+    dropped = [_named(store, c) for c in base if c not in final]
+    line = (f"Clients the draw gave: {', '.join(gave) or 'none'}; added by a guarantee: {', '.join(added) or 'none'}; "
+            f"changed by a guarantee: {', '.join(changed) or 'none'}"
+            + (f"; dropped by a guarantee: {', '.join(dropped)}" if dropped else "") + ".")
+    return {"clients": line, "steps": list(d.told)}
+
+
 def open(store: Store, cause: str = CAUSE) -> list[str]:
-    """Open the run in use on day 0 of a new lane-B run: write what `draw` drew and return the guarantee steps
-    that fired. Raises `ValueError`, changing nothing, unless lane B is installed, no product exists and it is
+    """Open the run in use (`opening`) and return the guarantee steps that fired."""
+    return opening(store, cause).steps
+
+
+def opening(store: Store, cause: str = CAUSE) -> Drawn:
+    """Open the run in use on day 0 of a new lane-B run: write what `draw` drew and return it, with the guarantee
+    steps that fired and what each did (`told`). Raises `ValueError`, changing nothing, unless lane B is installed, no product exists and it is
     day 0; or when what was written fails `check`.
 
     Written, in this order: the employers' stances; the product's launch on its day, with no notice; then the past
@@ -1105,4 +1151,4 @@ def open(store: Store, cause: str = CAUSE) -> list[str]:
         bad = check(store)
         if bad:
             raise ValueError(f"the opening in use does not hold: {'; '.join(bad)}")
-    return d.steps
+    return d

@@ -1208,6 +1208,12 @@ def _summary(r, b: _Book, seats: list[Seat], run_id: str) -> list[str]:
     out = [f"READ-OUT OF RUN {run_id}", "=" * min(WIDTH, 16 + len(run_id)), ""]
     if arm:
         out.append(f"Arm: {arm}")
+    opening = r.db.note(run_id, "opening")
+    if opening is not None:
+        steps = (r.db.note(run_id, "opening_steps") or "").split()
+        out.append(f"Opening: {arms.LABELS.get(opening, one(opening, 40))}; guarantee steps that fired: "
+                   f"{', '.join(steps) if steps else 'none'}.")
+        out += [f"  {x}" for x in story.opening_told(r)]
     out.append(f"Days: {d(b.first)} to {d(b.last)} ({_plural(len(r.turn_days), 'day')} kept); "
                f"{_plural(len(seats), 'instance')}; the seat's model: {seat or 'not kept'}.")
     total = lambda k: sum(x.counts.get(k, 0) for x in seats)     # noqa: E731

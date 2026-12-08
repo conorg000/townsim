@@ -237,10 +237,11 @@ def _play(db, run_id, seed, weeks, families, prices, cap, completion_fn, cost_fn
         if lanes == "b":
             from townsim.town import lane_b
             lane_b.install(store)
-        steps = None
+        steps = told = None
         if opening == OPENING:                  # made before the run is kept, so that a refusal keeps nothing
             from townsim.town import in_use
-            steps = in_use.open(store)
+            d = in_use.opening(store)
+            steps, told = d.steps, in_use.told(store, d)
         db.create_run(run_id, seed=seed)
         db.put_note(run_id, "families", json.dumps(_noted(families), sort_keys=True))
         db.put_note(run_id, "seed", str(seed))
@@ -251,6 +252,7 @@ def _play(db, run_id, seed, weeks, families, prices, cap, completion_fn, cost_fn
         if steps is not None:
             db.put_note(run_id, "opening", OPENING)
             db.put_note(run_id, "opening_steps", " ".join(steps))
+            db.put_note(run_id, "opening_told", json.dumps(told))
     else:
         _check_resume(db, run_id, seed, families, weeks, start)
         if lanes is not None and db.note(run_id, "lanes") != lanes:

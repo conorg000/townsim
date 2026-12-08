@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from town.test_live import FAMILIES, IN_USE_PRICES, OUT, SEAT, SeatFake
 from townsim.cli import app
 from townsim.estimate import Price
-from townsim.town import arms, gen, in_use, lane_b, live, outside_script, seat_script, story
+from townsim.town import arms, gen, in_use, lane_b, live, outside_script, readout, seat_script, story
 from townsim.town.families import Family
 from townsim.town.replies import ScriptedReplier
 from townsim.town.rundb import RunDB
@@ -41,7 +41,7 @@ def _parent_bytes() -> bytes:
                 db.put_note("p", name, value)
             s = gen.generate(3, list(FAMILIES), weeks=21)
             lane_b.install(s)
-            in_use.open(s)
+            db.put_note("p", "opening_told", json.dumps(in_use.told(s, in_use.opening(s))))
             run(db, "p", s, scripted(), DAYS)
         with open(path, "rb") as f:
             return f.read()
@@ -101,7 +101,11 @@ def test_the_storys_header_names_the_parent_and_the_day(db):
     text = story.account(db, "f")
     assert "- Forked from run `p` on the morning of day 7 (Monday 9 March)" in text
     assert ("- Opening: the product in use from the opening morning (the main configuration); guarantee steps that "
-            "fired: none") in text
+            "fired: none\n  - Clients the draw gave: the Foster household, the Nolan household, the Meyer household at "
+            "16 School Street, Oak Street Grocery; added by a guarantee: none; changed by a guarantee: none.\n") in text
+    out = readout.readout(db, "f")
+    assert ("Opening: the product in use from the opening morning (the main configuration); guarantee steps that fired: "
+            "none.\n  Clients the draw gave: the Foster household,") in out
     assert "- Forked from" not in story.account(db, "p")
 
 

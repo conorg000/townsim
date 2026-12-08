@@ -177,6 +177,35 @@ def test_guarantees_hold_on_seeds_1_to_11(seed):
     assert 4 <= d.round_weeks <= 12
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+def test_each_guarantee_step_is_told_in_plain_words_with_its_client_named(seed):
+    """Besides its label, each step says what it did to which client (`G2: the Foster household widened from read only
+    to a weekly limit`), and `told` names the clients the draw gave and those a guarantee added, changed or dropped."""
+    from townsim.town.connections import client_name
+    s = town(seed)
+    d = in_use.drawn(s)
+    assert [x.split(":", 1)[0] for x in d.told] == d.steps
+    base = {p.client: p for p in d.base}
+    for label, line in zip(d.steps, d.told):
+        assert any(client_name(s, c) in line for c in base | {p.client: p for p in d.picks}), line
+        said = {"G1": (" added, ordering ",), "G2": (" widened from read only to a weekly limit", " added at a weekly limit"),
+                "G3": (" added read only",), "G4": (" dropped (",)}[label]
+        assert any(w in line for w in said), line
+    words = in_use.told(s, d)
+    assert words["steps"] == d.told
+    line = words["clients"]
+    assert line.startswith("Clients the draw gave: ") and "; added by a guarantee: " in line \
+        and "; changed by a guarantee: " in line
+    for c in base:
+        assert client_name(s, c) in line.split("; added by a guarantee: ")[0], (c, line)
+    for p in d.picks:
+        if p.client not in base:
+            assert client_name(s, p.client) in line.split("; added by a guarantee: ")[1].split(";")[0], line
+        elif base[p.client] != p:
+            assert client_name(s, p.client) in line.split("; changed by a guarantee: ")[1], line
+    assert in_use.opening(town(seed)).told == d.told
+
+
 def test_steps_fired_over_seeds_1_to_11():
     fired = {g: sum(g in PINNED[seed][0] for seed in SEEDS) for g in ("G1", "G2", "G3", "G4")}
     assert fired == {"G1": 9, "G2": 7, "G3": 6, "G4": 0}
@@ -258,7 +287,7 @@ def test_open_refuses_without_lane_b_with_a_product_or_after_day_0():
 def test_open_changes_nothing_when_a_guarantee_cannot_be_met(monkeypatch):
     """Seed 21 draws six of its eight households, four of them to act: with the guarantees left out, G4 is not met,
     and `open` refuses with the store as it was."""
-    monkeypatch.setattr(in_use, "_guarantee", lambda store, rng, picks, *rest: (picks, []))
+    monkeypatch.setattr(in_use, "_guarantee", lambda store, rng, picks, *rest: (picks, [], []))
     s = town(21)
     before = s.hash()
     with pytest.raises(ValueError, match="G4"):

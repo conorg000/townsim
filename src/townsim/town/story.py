@@ -234,6 +234,7 @@ def _the_run(r: _Run) -> list[str]:
         steps = (r.db.note(r.id, "opening_steps") or "").split()
         out.append(f"- Opening: {arms.LABELS.get(opening, code(opening, 40))}; guarantee steps that fired: "
                    f"{', '.join(code(x, 4) for x in steps) if steps else 'none'}")
+        out += [f"  - {x}" for x in opening_told(r)]
     parent = r.db.note(r.id, "forked_from")
     if parent is not None:
         try:
@@ -279,6 +280,19 @@ def _the_run(r: _Run) -> list[str]:
         out.append(f"  - and {len(errors) - ERRORS_SHOWN} more")
     out.append(f"- Why it stopped: {_why_stopped(r, cap)}")
     return out
+
+
+def opening_told(r: _Run) -> list[str]:
+    """What the opening's draw gave, as kept with the run (`in_use.told`): the line naming the clients drawn and those a
+    guarantee added or changed, then what each guarantee step did; nothing for a run kept without it."""
+    try:
+        told = json.loads(r.db.note(r.id, "opening_told") or "null")
+    except ValueError:
+        told = None
+    if not isinstance(told, dict):
+        return []
+    steps = [str(x) for x in told.get("steps", []) if isinstance(x, str)]
+    return ([str(told["clients"])] if isinstance(told.get("clients"), str) else []) + steps
 
 
 def _why_stopped(r: _Run, cap: str | None) -> str:
