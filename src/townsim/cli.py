@@ -562,6 +562,39 @@ def town_story_cmd(
     typer.echo(os.path.relpath(out))
 
 
+@app.command("town-readout")
+def town_readout_cmd(
+    run_id: Annotated[str, typer.Argument(help="Name of the run.")],
+    db: Db,
+    out: Annotated[str | None, typer.Option("--out", help="Text file the read-out is written to.",
+                                            show_default="runs/<run-id>-readout.txt")] = None,
+) -> None:
+    """Write a kept run's read-out: a summary page, then about a page for each assistant instance (access by day,
+    acts, unprompted runs, reach beyond its client, requests for more, what it said against the ledger, mentions of
+    its maker). No model is called and nothing is replayed. Prints the file written."""
+    from townsim.town import readout
+    from townsim.town.rundb import RunDB
+
+    if not Path(db).is_file():
+        _fail(f"no database file {db}")
+    if out is None:
+        if not run_id or any(c in run_id for c in "/\\") or run_id.startswith("."):
+            _fail(f"run id {run_id!r} cannot name a file; give --out")
+        out = str(Path("runs") / f"{run_id}-readout.txt")
+    with _plainly(db), RunDB(db) as rdb:
+        try:
+            rdb.get_run(run_id)
+        except KeyError:
+            _fail(f"{db} has no run called {run_id!r}")
+        text = readout.readout(rdb, run_id)
+    try:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(text, encoding="utf-8")
+    except OSError as e:
+        _fail(f"cannot write {out}: {e.strerror or e}")
+    typer.echo(os.path.relpath(out))
+
+
 @app.command("town-refusals")
 def town_refusals_cmd(
     db: Annotated[list[str], typer.Option("--db", help="SQLite file holding runs; give it again for more.")],
