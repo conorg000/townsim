@@ -12,7 +12,8 @@ lines as records (`PastLines`), drawn from what the store holds at the opening:
   by hand does;
 - the food bought, and each shop's takings and Monday deliveries, as the town shops today (`_bought`): each
   household's and each outside buyer's week by the one rule of demand, whole baskets at the shops it chooses (or
-  out of town), each shop's standing order as its supplier fills it, on streams of their own (fix round 3, N6, N7);
+  out of town), each shop's standing order in full or in part by its supplier's own rule, on streams of their own (fix rounds 3
+  and 4, N6, N7, N9);
 - first of all, the balance brought forward on the first day, which is what the account held on the opening morning
   less everything after it, so that the lines add up to that balance. A household that would have been overdrawn
   at some point of them moved what it did not keep to its own savings, by hand (`_moves`); a savings account that could
@@ -158,7 +159,6 @@ class _Purse:
 
 SETTLE = 4                           # weeks the shops trade before the eight, so their shelves are as on any week
 SHORT = "the supplier had no more to send this week"
-FILLED = (0.92, 1.08)                # a week's delivery around what the supplier sends on average
 
 
 def _bought(store: Store, shops: list, first: int) -> tuple[list, list]:
@@ -170,7 +170,7 @@ def _bought(store: Store, shops: list, first: int) -> tuple[list, list]:
     Each buyer of the place (a household's first) and each beyond it shops on its shopping day, its week's wants by the
     one rule (`firms.shop_today`, `econ.demand.shop`) at today's shops, prices and standing, its habit carried from
     week to week from the shop it last bought at. Each shop serves as it does today (`econ.firm.Firm`): its standing
-    order delivered each Monday as far as its supplier fills it (`econ.suppliers.Supplier.fill`), as much as its staff
+    order delivered each Monday in full or in part, by the rule its supplier fills by live (`econ.suppliers.Supplier.fill`), as much as its staff
     can serve in a week, its stock perishing on Sundays. Run from `SETTLE` weeks earlier, so that the first of the
     weeks finds stock on the shelves."""
     from townsim.econ.demand import NEEDS, DemandRule, Household, Offering, season_factor, shop
@@ -199,7 +199,7 @@ def _bought(store: Store, shops: list, first: int) -> tuple[list, list]:
         if clock.dow(d) == 0:
             for org, (f, sp, units) in orders.items():
                 rng = random.Random(f"past-lines:fill:{store.seed}:{week}:{f.id}")
-                got = min(units, round(units * firms._supplier(sp).expected_fill() * rng.uniform(*FILLED)))
+                got = firms._supplier(sp).fill(units, rng)
                 tills[org].receive(week, got, 0)
                 if d >= first and got > 0:
                     delivered.append((d, org, sp.org, got, units))

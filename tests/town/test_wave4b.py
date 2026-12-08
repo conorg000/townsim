@@ -1098,8 +1098,8 @@ def test_n7_a_shops_past_takings_are_what_the_live_town_gives_it(month):
     weeks. A week whose delivery the live town cut for a reason the past does not draw (a supplier's shortage told in
     advance, an event of the deck) or the shop itself changed (an order other than its standing one) is left out, and
     for a supplier that delivers in part (its expected fill under 1) the margin widens by its expected shortfall: one
-    week's takings at a sold-out shop are its delivery, which varies by that much. The past's deliveries are its
-    standing order at its supplier's expected fill, within the ordinary variation."""
+    week's takings at a sold-out shop are its delivery, which varies by that much. (How the past's deliveries are
+    drawn is tested on its own: `test_n9_...`.)"""
     from townsim.town import firms, pastlines, statement as ST
     for seed, (s, live, orders) in month.items():
         for f in pastlines._food_shops(s):
@@ -1108,8 +1108,6 @@ def test_n7_a_shops_past_takings_are_what_the_live_town_gives_it(month):
             standing, supplier = orders[f.org]                  # as on the opening morning
             sp = s.get("suppliers", supplier)
             fill = firms._supplier(sp).expected_fill()
-            got = [int(x.memo.split()[0]) for x in past if x.cents < 0 and " from " in x.memo and "basket" in x.memo]
-            assert abs(sum(got) / len(got) / (standing * fill) - 1) <= 0.05, (seed, f.org, got)
             weeks = {k: 0 for k in range(4)}
             odd = set()
             for t in live:
@@ -1136,3 +1134,86 @@ def test_n8_on_the_opening_morning_you_owe_says_when_an_agreement_was_last_paid(
                 if row is None or not paid:
                     continue
                 assert "nothing paid yet" not in row and f"last paid {clock.date_text(paid[-1].day)}" in row, row
+
+
+def _binomial_range(n, p, tail=0.0005):
+    """The fewest and most successes in `n` draws at `p` outside of which each tail holds at most `tail` of the chance:
+    the share of eight weeks filled in full that the live rule's own draws allow, all but one time in a thousand."""
+    from math import comb
+    pmf = [comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(n + 1)]
+    lo = next(k for k in range(n + 1) if sum(pmf[:k + 1]) > tail)
+    hi = next(k for k in range(n, -1, -1) if sum(pmf[k:]) > tail)
+    return lo, hi
+
+
+def test_n9_a_past_week_is_filled_in_full_or_short_by_the_live_rule_and_a_reliable_supplier_is_seldom_short():
+    """N9. Each past week's delivery is drawn by the supplier's own all-or-part rule (`Supplier.fill`), as the live
+    town draws it: in full, or short by the share the rule gives (within its partial range). So each shop's weeks
+    filled in full, of eight, lie within the binomial range of the supplier's chance of a full fill (`_binomial_range`:
+    each tail at most 1 in 2,000), and a supplier that fills in full nearly always (95% or more) shows at most one
+    short week in eight, on seeds 1 to 10."""
+    from townsim.town import firms, pastlines, statement as ST
+    for seed in range(1, 11):
+        s = opened(seed)
+        for f in pastlines._food_shops(s):
+            sp = s.get("suppliers", f.last_supplier)
+            model = firms._supplier(sp)
+            weeks = [x for x in ST.past_lines(s, f.org) if x.cents < 0 and re.match(r"\d+ baskets? from ", x.memo)]
+            assert len(weeks) == ST.PAST_WEEKS, (seed, f.org)
+            full = 0
+            for x in weeks:
+                m = re.match(r"(\d+) baskets? from .+?(?:, of (\d+) ordered: the supplier had no more to send this week)?$",
+                             x.memo)
+                assert m, x.memo
+                got, ordered = int(m.group(1)), int(m.group(2) or m.group(1))
+                assert ordered == f.last_units, (seed, f.org, x.memo)
+                if got == ordered:
+                    full += 1
+                else:
+                    assert int(ordered * model.partial_low) <= got <= int(ordered * model.partial_high), (seed, x.memo)
+            lo, hi = _binomial_range(ST.PAST_WEEKS, model.p_full)
+            assert lo <= full <= hi, (seed, f.org, full, model.p_full)
+            if model.p_full >= 0.95:
+                assert full >= ST.PAST_WEEKS - 1, (seed, f.org, full)
+
+
+def _paid_in_past(s, ob):
+    from townsim.town import statement as ST
+    return [x.day for x in ST.past_lines(s, ob.payer) if x.other == ob.payee and x.cents < 0
+            and x.memo.startswith(f"{ob.memo}, due ")] + [
+           x.day for x in ST.past_lines(s, ob.payee) if x.other == ob.payer and x.cents > 0
+            and x.memo.startswith(f"{ob.memo}, due ")]
+
+
+def test_n8a_the_firm_owner_is_told_when_the_investment_was_last_paid():
+    from townsim.town import clock, facts
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        firm = product.firm(s).id
+        rows = facts.owed_rows(s, firm, False)
+        inv = [o for o in s.where("obligations", payee=firm) if o.kind in ("loan", "agreement", "standing")
+               and o.status == "active" and _paid_in_past(s, o)]
+        assert inv, seed
+        for ob in inv:
+            row = next(r for r in rows if r.startswith(f"{ob.id}: "))
+            assert "nothing paid yet" not in row and f"last paid {clock.date_text(max(_paid_in_past(s, ob)))}" in row, row
+        owner = s.get("orgs", firm).owner
+        assert "nothing paid yet" not in "\n".join(x for x in _page(s, owner).split("\n") if "investment" in x.lower())
+
+
+def test_n8a_no_owed_line_says_nothing_paid_yet_where_either_sides_past_shows_a_payment():
+    from townsim.town import facts
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        accounts = [h.id for h in s.all("households")] + [o.id for o in s.all("orgs") if not o.outside
+                                                          and s.ledger.has(o.id)]
+        checked = 0
+        for account in accounts:
+            for out in (True, False):
+                for row in facts.owed_rows(s, account, out, most=999):
+                    ob_id = row.split(":", 1)[0]
+                    if not s.has("obligations", ob_id) or not _paid_in_past(s, s.get("obligations", ob_id)):
+                        continue
+                    checked += 1
+                    assert "nothing paid yet" not in row, (seed, account, row)
+        assert checked

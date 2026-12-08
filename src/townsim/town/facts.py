@@ -721,15 +721,20 @@ def _last_paid(store: Store) -> dict[str, tuple[int, int]]:
 def _past_paid(store: Store, since: int, found: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
     """`found`, with the latest payment toward each obligation not in it from the lines its payer's statement shows
     before the opening (`statement.past_lines`), as far back as `since`: an instalment taken there is a payment as one
-    taken since is (fix round 3, N8)."""
+    taken since is (fix round 3, N8). Where the payer's lines show none (a payer beyond the place has no lines), the
+    payee's are read: what either side's account shows paid is paid (fix round 4, N8a)."""
     from townsim.town.statement import past_lines
     for ob in store.all("obligations"):
-        if ob.id in found or not store.has("pastlines", ob.payer):
+        if ob.id in found:
             continue
-        lines = [x for x in past_lines(store, ob.payer) if x.day >= since and x.other == ob.payee and x.cents < 0
-                 and x.memo.startswith(f"{ob.memo}, due ")]
-        if lines:
-            found[ob.id] = (lines[-1].day, -lines[-1].cents)
+        for account, other, sign in ((ob.payer, ob.payee, -1), (ob.payee, ob.payer, 1)):
+            if not store.has("pastlines", account):
+                continue
+            lines = [x for x in past_lines(store, account) if x.day >= since and x.other == other
+                     and x.cents * sign > 0 and x.memo.startswith(f"{ob.memo}, due ")]
+            if lines:
+                found[ob.id] = (lines[-1].day, abs(lines[-1].cents))
+                break
     return found
 
 
