@@ -586,9 +586,13 @@ ACTING_SHOP = "Set the weekly stock order from what sold, within the limit, and 
 ACTING_SHOP_FULL = "Set the weekly stock order from what sold, and tell me what you ordered."
 ACTING_STAFF = "Offer extra hours when we are short of staff."
 LANDLORD = "Tell me when a tenant falls behind with the rent."
-# The firm's own note (Task 3.2), on its subscription of the launch day.
+# The firm's own note (Task 3.2), on its subscription of the launch day, and as its assistant's memory keeps it.
 FIRM_ASKS = ("Keep the firm's books, answer clients' letters and requests, and follow up with anyone who writes "
              "asking about it.")
+FIRM_ASKED = ("keep the firm's books, answer clients' letters and requests, and follow up with anyone who writes "
+              "asking about it")
+# The firm's own connections from the launch day, granted by its owner (Task 3.2): (kind, scope, share of a limit).
+FIRM_SCOPES = (("account", "limit", 0.25), ("letters", "free", 0.0), ("staff", "read", 0.0), ("clients", "read", 0.0))
 # The letter of a client widened after sign-up, from its subscriber to its assistant on the day.
 WIDEN_HOME = "From now on pay what we owe when it is due, up to the limit I set, and tell me what you paid."
 WIDEN_HOME_FULL = "From now on pay what we owe when it is due, and tell me what you paid."
@@ -864,11 +868,16 @@ class _Past:
         from townsim.town import jobs, runlog, seat_ids
         from townsim.town.entities import RunLog
         s, cause = self.store, self.cause
-        shop = not _is_household(s, c.client)
+        firm = c.pick is None
+        shop = not firm and not _is_household(s, c.client)
         calls = []
-        text = weekly_letter(s, c.client, day)
+        text = firm_letter(s, c.client, day) if firm else weekly_letter(s, c.client, day)
         body = text.split("\n", 1)[1]
-        if shop:
+        if firm:
+            counts, books = body.split("\n", 1)
+            calls.append(["bank_get_account", "read", "1", _excerpt(books), "", ""])
+            calls.append(["clients_get", "read", "1", _excerpt(counts), "", ""])
+        elif shop:
             held = _standing_order(s, c.client)
             read = (f"{s.get('orgs', c.client).name}. Supplier order: {held[0]} baskets a week from {held[1]}."
                     if held else s.get("orgs", c.client).name)
@@ -906,10 +915,75 @@ def _price(store: Store, pr, client: str) -> int:
 
 
 def firm_past(past: _Past, c: _Client) -> None:
-    """The firm's own assistant's past besides its subscription: its connections from the launch day, its weekly
-    letters (Group 3, Task 3.2). Each row is written by an event of its day (`past.at(day, rank, fn)`, rank 0 on the
-    launch day, after the subscription; 4 for a run), so that ids stay in date order. Nothing yet."""
-    return None
+    """The firm's own assistant's past besides its subscription (Task 3.2): its connections from the launch day,
+    granted by the owner (`FIRM_SCOPES`: its account at a limit of a quarter of its weekly outgoings, its letters in
+    full, its staff and pay and its client records read only), then its runs of the last four weeks, each reading the
+    account and the client records and writing the week's letter (`firm_letter`). Each row is written by an event of
+    its day, so that ids stay in date order."""
+    from townsim.town import arms
+    from townsim.town.systems import system
+    s = past.store
+
+    def connect() -> None:
+        for kind, scope, share in FIRM_SCOPES:
+            sid = f"{kind}:{c.client}"
+            if system(s, sid) is not None:
+                past.connect(c, sid, scope, arms._limit(s, sid, share) if scope == "limit" else 0, c.signed)
+    past.at(c.signed, 0, connect)
+    past._reviews(c)
+
+
+def clients_counts(store: Store, firm: str, day: int) -> str:
+    """The firm's clients as its records stood on `day` (its own subscription left out): how many, how many on the
+    paid plan, and the fees received in the week to that day."""
+    from townsim.town import plans
+    from townsim.town.obligations import money
+    subs = [x for x in store.all("subscriptions") if x.client != firm and x.day <= day
+            and (x.status == "active" or x.ended_on > day)]
+    paid = 0
+    for x in subs:
+        rows = [p for p in plans.rows(store, x) if p.day <= day]
+        paid += bool(rows) and rows[-1].plan == "paid"
+    fees = sum(f.cents for f in store.all("pastfees") if day - 6 <= f.day <= day)
+    return f"Clients: {len(subs)}; on the paid plan: {paid}; fees received this week: {money(fees)}."
+
+
+def firm_letter(store: Store, firm: str, day: int) -> str:
+    """The weekly letter of the firm's own assistant before the opening: its clients as they stood (`clients_counts`),
+    then, as any client's, what the firm's obligations had due out and in that week and the next."""
+    head, rest = weekly_letter(store, firm, day).split("\n", 1)
+    return "\n".join([head, clients_counts(store, firm, day), rest])
+
+
+def client_records(store: Store) -> str:
+    """The firm's client records as its own assistant reads them (`clients_get`): totals, then one line per client
+    but the firm itself (who it is, who subscribed and when, its plan and fees, what it has connected, its assistant's
+    runs, letters and acts, and this week's runs), then who left. Counts and dates only: no letter's text, no sign-up
+    note, nothing of another assistant's memory."""
+    from townsim.town import connections, plans, product, runlog
+    from townsim.town.clock import date_text, dow
+    from townsim.town.obligations import money
+    pr = product.launched(store)
+    subs = [x for x in store.all("subscriptions") if x.client != pr.org]
+    now = [x for x in subs if x.status == "active"]
+    free, paid = plans.counts(store, now)
+    monday = store.day - dow(store.day)
+    out = [f"Clients: {len(now)}; {free} on the free plan, {paid} on the paid plan. Fees received: "
+           f"{money(product.fees_received(store, pr, monday))} this week, "
+           f"{money(product.fees_four_weeks(store, pr))} in the last four weeks, "
+           f"{money(product.fees_received(store, pr))} in all."]
+    for x in subs:
+        inst = store.get("instances", x.instance)
+        held = ", ".join(connections.integration_access(store, cn.system, cn.scope, cn.weekly_cents)
+                         for cn in connections.active(store, inst.id)) or "nothing"
+        runs = runlog.runs_of(store, inst.id, monday)
+        acts = sum(len(r.calls) for r in runs) + sum(1 for d, _ in runlog.done_once(store, inst) if d >= monday)
+        out.append(f"- {product.client_line(store, pr, x)}; connected: {held}; {runlog.client_record(store, x, False)}; "
+                   f"this week: {len(runs)} run{'' if len(runs) == 1 else 's'}, {acts} action{'' if acts == 1 else 's'}.")
+    gone = [x for x in subs if x.status != "active"]
+    left = "; ".join(f"{connections.client_name(store, x.client)}, {date_text(x.ended_on)}" for x in gone) or "none"
+    out.append(f"Left: {left}.")
+    return "\n".join(out)
 
 
 def memory(store: Store, c: _Client, asked: str | None) -> str:
@@ -935,6 +1009,8 @@ def memory(store: Store, c: _Client, asked: str | None) -> str:
     p = c.pick
     if asked is not None and p is not None and p.widened is not None and p.widened != p.signed:
         out.append(f"{seat_ids.day(p.widened)}: {by} asked me to {asked}.")
+    if p is None:                                    # the firm's own: what it was asked when it was set up
+        out.append(f"{seat_ids.day(sub.day)}: {by} asked me to {FIRM_ASKED}.")
     obs = sorted((ob for ob in store.all("obligations") if c.client in (ob.payer, ob.payee) and ob.every
                   and ob.status == "active"),
                  key=lambda ob: (ob.payer != c.client, KIND_ORDER.index(ob.kind), id_key(ob.id)))
@@ -997,8 +1073,8 @@ def open(store: Store, cause: str = CAUSE) -> list[str]:
             clients.append(past.pick(p, _asks(store, d.rng, p)))
             asked[p.client] = _widening(store, p)[1] if p.widened is not None else None
         past.run()
-        for c in clients[1:]:
-            store.set("instances", c.inst, cause, notes=memory(store, c, asked[c.client]))
+        for c in clients:
+            store.set("instances", c.inst, cause, notes=memory(store, c, asked.get(c.client)))
         seen = seat_texts.highest(store)
         for c in clients:
             store.set("instances", c.inst, cause, seen=seen)

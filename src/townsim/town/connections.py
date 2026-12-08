@@ -24,6 +24,15 @@ NOT_FOR_A_CLIENT = "that is not something done for a client."
 PAUSED = "this assistant is paused."
 SCOPES = ("read", "limit", "free")
 MOVES_NO_MONEY = ("letters", "prices", "members")     # systems connected read only or free, never with a weekly limit
+READ_ONLY_KINDS = ("clients",)                        # systems connected read only, never to act
+READ_ONLY = "the client records are connected read only."
+
+
+def read_only_here(system_id: str, scope: str) -> str | None:
+    """Why a scope other than read only is not one for this system (the firm's client records), or None."""
+    if scope != "read" and isinstance(system_id, str) and system_id.split(":", 1)[0] in READ_ONLY_KINDS:
+        return READ_ONLY
+    return None
 
 
 def no_limit_here(store: Store, system_id: str) -> str | None:
@@ -547,6 +556,8 @@ def _check_connect(store: Store, act: Act) -> str | None:
     if found is None:
         return why
     scope, _, why = _scope(act)
+    if scope is not None and read_only_here(found.id, scope):
+        return read_only_here(found.id, scope)
     if scope == "limit":
         return no_limit_here(store, found.id)
     return why if scope is None else None
@@ -621,6 +632,8 @@ def ask(store: Store, inst: str, to: str, system_id: str, scope: str, cents: int
             (f": {rule}" if rule else ".")
     if scope not in SCOPES or (scope == "limit" and cents <= 0):
         return None, "that is not a scope a connection can have."
+    if read_only_here(system_id, scope):
+        return None, read_only_here(system_id, scope)
     if scope == "limit" and no_limit_here(store, system_id):
         return None, no_limit_here(store, system_id)
     text = acts.clean_text(text) or ""

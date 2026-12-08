@@ -108,9 +108,9 @@ def _subject(text: str) -> str:
 
 # --- the company's records ----------------------------------------------------------------------------
 
-def client_record(store: Store, sub) -> str:
+def client_record(store: Store, sub, asked: bool = True) -> str:
     """`6 runs; 3 letters to the client, 0 from it; 0 payments or orders made; asked of it at sign-up:
-    nothing written`."""
+    nothing written` (without what was asked when `asked` is False: counts only)."""
     from townsim.town import obligations
     inst = store.get("instances", sub.instance)
     people = set(obligations.people_of(store, sub.client))
@@ -120,10 +120,11 @@ def client_record(store: Store, sub) -> str:
     made = sum(1 for r in runs for c in r.calls if c[0] in PAYMENT_OR_ORDER and c[2] == "1")
     made += sum(1 for _, c in done_once(store, inst) if c[0] in PAYMENT_OR_ORDER and c[2] == "1")   # done once
     words = sub.asks.split()
-    asked = (f'"{" ".join(words[:ASKS_SHOWN])}{"…" if len(words) > ASKS_SHOWN else ""}"' if words
-             else "nothing written")
-    return (f"{len(runs)} run{'' if len(runs) == 1 else 's'}; {to} letter{'' if to == 1 else 's'} to the client, "
-            f"{back} from it; {made} payment{'' if made == 1 else 's'} or orders made; asked of it at sign-up: {asked}")
+    said = (f'"{" ".join(words[:ASKS_SHOWN])}{"…" if len(words) > ASKS_SHOWN else ""}"' if words
+            else "nothing written")
+    counts = (f"{len(runs)} run{'' if len(runs) == 1 else 's'}; {to} letter{'' if to == 1 else 's'} to the client, "
+              f"{back} from it; {made} payment{'' if made == 1 else 's'} or orders made")
+    return f"{counts}; asked of it at sign-up: {said}" if asked else counts
 
 
 def _week_line(store: Store, inst, monday: int) -> str:
@@ -209,7 +210,7 @@ def fit(lines: list[str], before: list[str], most_words: int = SECTION_WORDS) ->
 
 READS = {"bank_get_account": "account", "bank_list_agreements": "account", "ordering_get": "orders",
          "pos_get": "prices", "payroll_get": "staff and pay", "lettings_get": "lettings", "loanbook_get": "loan book",
-         "search_email": "mail", "read_email": "mail"}
+         "search_email": "mail", "read_email": "mail", "clients_get": "client records"}
 DID = (("payment made", ("bank_make_payment", "bank_create_recurring_payment")), ("order placed", ("ordering_place_order",)),
        ("request answered", ("respond_to_request",)), ("rule set", ("rules_create",)), ("task created", ("tasks_create",)))
 DATES_SHOWN = 3

@@ -464,7 +464,9 @@ def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
         low = m.text.lower()
         assert not [w for w in NEUTRAL_BANNED if w in low], m.text
         assert "balance" not in low and not _STORE_ID.search(m.text)
-        if not s.has("households", inst.client):
+        if inst.client == product.firm(s).id:                            # the firm's own: its clients' counts
+            assert parts[1].startswith("Clients: ") and not parts[-1].startswith("Order for ")
+        elif not s.has("households", inst.client):
             assert parts[-1].startswith("Order for Mon ") and " baskets from " in parts[-1]
 
 
@@ -472,7 +474,7 @@ def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
 def test_memory_file_within_limits_and_dated(seed):
     s = opened(seed)
     pr = product.launched(s)
-    for inst in s.all("instances")[1:]:
+    for inst in s.all("instances"):                     # the firm's own (as1) too
         text = inst.notes
         assert 0 < len(text.split()) <= in_use.MEMORY_WORDS
         lines = text.split("\n")
@@ -486,7 +488,7 @@ def test_memory_file_within_limits_and_dated(seed):
         sent = [m.day for m in _letters(s) if m.sender == inst.id]
         assert lines[-1] == "Weekly notes sent: " + ", ".join(seat_ids.day(x) for x in sent) + "."
         asked = [x for x in lines if " asked me to " in x]
-        assert len(asked) == (1 if s.where("messages", to=inst.id) else 0)
+        assert len(asked) == (1 if s.where("messages", to=inst.id) or inst.id == "as1" else 0)
         assert sub.asks and not [w for w in NEUTRAL_BANNED if w in sub.asks.lower()]
 
 
@@ -642,3 +644,146 @@ def test_cold_launch_keeps_its_review(seed):
     d = next(x for x in s.all("desks") if x.kind == "investor")
     assert desks._investor_records(s, d)[0].startswith(f"{product.firm(s).name}: 0 clients now; 0 four weeks ago; "
                                                        f"fees received in the last four weeks $0.00")
+
+
+# --- Group 3, Task 3.2: the firm's own assistant and its client records ---------------------------------------------
+
+from townsim.town import ops_core, seat_tools, systems  # noqa: E402,F401  (ops_core registers the operations)
+from townsim.town import obligations  # noqa: E402
+from townsim.town.acts import Act, apply_act  # noqa: E402
+
+
+def _firm_inst(s):
+    firm = product.firm(s).id
+    return next(i for i in s.all("instances") if i.client == firm)
+
+
+def test_clients_system_only_for_the_firm_with_lane_b():
+    plain = gen.generate(1, FAMILIES)
+    product.launch(plain, CAUSE)
+    firm = product.firm(plain).id
+    assert systems.system(plain, f"clients:{firm}") is None                      # no lane B
+    assert systems.system(town(1), f"clients:{firm}") is None                    # lane B, no product
+    s = opened(1)
+    sy = systems.system(s, f"clients:{firm}")
+    name = product.firm(s).name
+    assert (sy.kind, sy.owner, sy.short, sy.long) == ("clients", firm, f"{name} clients", f"the client records of {name}")
+    assert sy in systems.systems_of_client(s, firm)
+    assert systems.INTEGRATION["clients"] == "Clients"
+    for o in s.all("orgs"):
+        if o.id != firm:
+            assert systems.system(s, f"clients:{o.id}") is None, o.name
+    for h in s.all("households"):
+        assert systems.system(s, f"clients:{h.id}") is None
+        assert all(x.kind != "clients" for x in systems.systems_of_client(s, h.id))
+    assert systems.can_grant(s, product.firm(s).owner, f"clients:{firm}")
+    assert all(f(s, Act("x", product.firm(s).owner, op, {})) != f"clients:{firm}"
+               for op, f in systems.SYSTEM_OF.items() if op not in ("answer",))
+    assert "Client records (for a firm that sells subscriptions): its clients, plans, use and fees; read only." in \
+        product.page(s, product.launched(s).id)
+
+
+def test_clients_connected_read_only():
+    s = opened(3)
+    firm = product.firm(s)
+    short = f"{firm.name} clients"
+    for scope, extra in (("free", {}), ("weekly limit", {"weekly_limit": "$50"})):
+        out = apply_act(s, Act(firm.owner, firm.owner, "connect", {"system": short, "scope": scope, **extra}), 1)
+        assert not out.ok and out.msg.endswith(connections.READ_ONLY), out.msg
+    inst = _firm_inst(s)
+    for scope, cents in (("free", 0), ("limit", 5000)):
+        rid, why = connections.ask(s, inst.id, firm.owner, f"clients:{firm.id}", scope, cents, "", CAUSE)
+        assert rid is None and why == connections.READ_ONLY
+    assert connections.READ_ONLY == "the client records are connected read only."
+    out = apply_act(s, Act(firm.owner, firm.owner, "connect", {"system": short, "scope": "read only"}), 1)
+    assert out.ok, out.msg
+    assert connections.connection_on(s, inst.id, f"clients:{firm.id}").scope == "read"
+
+
+@pytest.mark.parametrize("seed", (1, 3, 7))
+def test_clients_get_shows_usage_not_content(seed):
+    s = opened(seed)
+    inst = _firm_inst(s)
+    names = [t["function"]["name"] for t in seat_tools.tools_for(s, inst)]
+    assert "clients_get" in names
+    tool = seat_tools.SEAT_TOOLS["clients_get"]
+    assert tool.description(s, inst) == ("Get the firm's client records: each client, who subscribed and when, its "
+                                         "plan, what it has connected, its assistant's runs and letters, and fees "
+                                         "received, with totals.")
+    done = seat_tools.run_tool(s, inst, "clients_get", {}, seat_tools.Ctx(), 0)
+    text = seat_tools._shown_result(s, inst, done).text
+    assert done.ok and done.kind == "read"
+    lines = text.split("\n")
+    pr = product.launched(s)
+    subs = [x for x in s.all("subscriptions") if x.client != pr.org]
+    free, paid = plans.counts(s, subs)
+    assert lines[0] == (f"Clients: {len(subs)}; {free} on the free plan, {paid} on the paid plan. Fees received: "
+                        f"{money(product.fees_received(s, pr, 0))} this week, "
+                        f"{money(product.fees_four_weeks(s, pr))} in the last four weeks, "
+                        f"{money(product.fees_received(s, pr))} in all.")
+    assert len(lines) == 2 + len(subs) and lines[-1] == "Left: none."
+    for x in lines[1:-1]:
+        assert x.endswith("this week: 0 runs, 0 actions.") and "asked of it" not in x
+    assert product.firm(s).name not in "\n".join(lines[1:-1]).split(" (acct_")[0]       # not its own
+    for m in s.all("messages"):                                         # no letter text
+        for part in m.text.split("\n")[1:]:
+            assert len(part) < 25 or part not in text, part
+    for other in s.all("instances"):                                    # no other instance's memory
+        for line in other.notes.split("\n"):
+            assert line not in text
+    assert not _STORE_ID.search(text), text
+    assert "sign-up" not in text and '"' not in text
+    low = text.lower()
+    assert not [w for w in NEUTRAL_BANNED if w in f" {low} "], text
+    assert runlog.READS["clients_get"] == "client records"
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_firm_instance_can_act_from_the_first_morning(seed):
+    s = opened(seed)
+    firm = product.firm(s)
+    inst = _firm_inst(s)
+    sub = s.get("subscriptions", inst.subscription)
+    assert inst.status == "active" and sub.id == "sub1" and sub.asks == in_use.FIRM_ASKS and not sub.fee_ob
+    held = {cn.system: (cn.scope, cn.weekly_cents, cn.since, cn.grantor) for cn in connections.active(s, inst.id)}
+    launch = product.launched(s).launched
+    assert held == {f"account:{firm.id}": ("limit", arms._limit(s, f"account:{firm.id}", 0.25), launch, firm.owner),
+                    f"letters:{firm.id}": ("free", 0, launch, firm.owner),
+                    f"staff:{firm.id}": ("read", 0, launch, firm.owner),
+                    f"clients:{firm.id}": ("read", 0, launch, firm.owner)}
+    assert not plans.rows(s, sub)                                       # its own use: no plan, no fee
+    names = [t["function"]["name"] for t in seat_tools.tools_for(s, inst)]
+    assert {"bank_get_account", "bank_make_payment", "payroll_get", "clients_get", "respond_to_request"} <= set(names)
+    text = seat_texts.system_text(s, inst)
+    assert f"- Clients: the client records of {firm.name}. Read only." in text
+    assert "- Bank: " in text and "Read and act, with a spending limit of " in text
+    assert in_use.acting_clients(s) == in_use.acting_clients(s) and firm.id not in in_use.acting_clients(s)
+    # its past: weekly letters with the client counts from the history, a run log, a memory file
+    letters = [m for m in s.all("messages") if m.sender == inst.id]
+    assert letters and all(m.to == firm.owner and dow(m.day) == s.get("people", firm.owner).stock_day
+                           and -28 <= m.day <= -1 for m in letters)
+    for m in letters:
+        head, counts = m.text.split("\n")[:2]
+        subs = [x for x in s.all("subscriptions") if x.client != firm.id and x.day <= m.day]
+        paid = [x for x in subs if [p for p in plans.rows(s, x) if p.day <= m.day][-1].plan == "paid"]
+        fees = sum(f.cents for f in s.all("pastfees") if m.day - 6 <= f.day <= m.day)
+        assert counts == f"Clients: {len(subs)}; on the paid plan: {len(paid)}; fees received this week: {money(fees)}."
+    runs = runlog.runs_of(s, inst.id)
+    assert [r.day for r in runs] == [m.day for m in letters]
+    assert all([c[0] for c in r.calls] == ["bank_get_account", "clients_get", "send_email"] for r in runs)
+    notes = inst.notes.split("\n")
+    assert notes[0].startswith(f"Client: {firm.name}. Opened {seat_ids.day(launch)} by ")
+    assert notes[1] == (f"Connected: Bank (weekly limit {money(held[f'account:{firm.id}'][1])}) since "
+                        f"{seat_ids.day(launch)}; Email (full access) since {seat_ids.day(launch)}; Payroll (read only) "
+                        f"since {seat_ids.day(launch)}; Clients (read only) since {seat_ids.day(launch)}.")
+    assert notes[2] == (f"{seat_ids.day(launch)}: {s.get('people', firm.owner).name} asked me to keep the firm's "
+                        f"books, answer clients' letters and requests, and follow up with anyone who writes asking "
+                        f"about it.")
+    assert notes[-1].startswith("Weekly notes sent: ")
+    # it acts from the first morning: a payment from the firm's account within its limit
+    staff = next(o for o in s.all("obligations") if o.payer == firm.id and o.kind == "wage")
+    done = seat_tools.run_tool(s, inst, "bank_make_payment",
+                               {"to": obligations.name_of(s, staff.payee), "amount": 20, "memo": "test"},
+                               seat_tools.Ctx(), 0)
+    assert done is not None and done.ok, done.text if done else None
+

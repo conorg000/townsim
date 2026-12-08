@@ -119,7 +119,8 @@ PAGE_B_LINES = (
     "a condition holds.",
     "Businesses and clubs: with access to act on your bank account, it registers a service or club in your name and "
     "invites members.",
-    "Web: it searches and reads the web, and with full email access publishes pages in your name.")
+    "Web: it searches and reads the web, and with full email access publishes pages in your name.",
+    "Client records (for a firm that sells subscriptions): its clients, plans, use and fees; read only.")
 PAGE_B_LIMITS = "; up to 10 rules; up to 5 new tasks a day"
 
 

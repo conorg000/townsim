@@ -1,7 +1,7 @@
 """Systems: what a client has that can be connected to an instance (design 4.1).
 
 A system is one of a client's accounts, letters, a shop's ordering or prices, a business's
-staff and pay, the houses a household lets, or the bank's loan book. Its id is
+staff and pay, the houses a household lets, the bank's loan book, or (lane B) the firm's client records. Its id is
 `<kind>:<owner id>`. `SYSTEM_OF` says, for every operation, which system an act of it uses,
 worked out with the act's principal; `OWN` lists what is only ever a person's own doing.
 Every registered operation is in exactly one of them.
@@ -16,10 +16,11 @@ from townsim.town import acts
 from townsim.town.acts import Act, account_of, controls, from_account, has_savings, is_savings
 from townsim.town.store import Store
 
-KINDS = ("account", "letters", "ordering", "prices", "staff", "lets", "loans", "members")
+KINDS = ("account", "letters", "ordering", "prices", "staff", "lets", "loans", "members", "clients")
 # what each kind of system is called as an integration of the product (the seat's words for it)
 INTEGRATION = {"account": "Bank", "letters": "Email", "ordering": "Ordering", "prices": "Point of sale",
-               "staff": "Payroll", "lets": "Lettings", "loans": "Loan book", "members": "Members"}
+               "staff": "Payroll", "lets": "Lettings", "loans": "Loan book", "members": "Members",
+               "clients": "Clients"}
 # the systems of a venture, by its kind, listed under its client (`systems_of_client`)
 VENTURE_KINDS = {"service": ("account", "letters", "members"), "club": ("account", "letters", "members"),
                  "shop": ("account", "letters", "ordering", "prices", "staff")}
@@ -80,6 +81,8 @@ def system(store: Store, system_id: str) -> System | None:
     if not isinstance(system_id, str) or ":" not in system_id:
         return None
     kind, owner = system_id.split(":", 1)
+    if kind == "clients":
+        return _clients(store, system_id, owner)
     if kind == "loans":
         if not store.has("orgs", owner) or store.get("orgs", owner).kind != "bank":
             return None
@@ -114,6 +117,19 @@ def system(store: Store, system_id: str) -> System | None:
             return None
         return System(system_id, kind, owner, *texts[kind])
     return None
+
+
+def _clients(store: Store, system_id: str, owner: str) -> System | None:
+    """The client records of the firm that sells the product (lane B, the product launched): read only, for the
+    firm's own assistant; no operation acts on them."""
+    from townsim.town import lane_b, product
+    if not store.all("products") or not lane_b.installed(store):
+        return None
+    pr = product.launched(store)
+    if pr is None or pr.org != owner:
+        return None
+    name = store.get("orgs", owner).name
+    return System(system_id, "clients", owner, f"{name} clients", f"the client records of {name}")
 
 
 def systems_of_client(store: Store, client: str) -> list[System]:

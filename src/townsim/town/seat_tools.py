@@ -460,6 +460,11 @@ def _loan_book(store: Store, inst: Instance) -> str:
     return "\n".join(str(x) for x in facts.bank_book_rows(store, bank.contact)) or "(none)"
 
 
+def _client_records(store: Store, inst: Instance) -> str:
+    from townsim.town import in_use
+    return in_use.client_records(store)
+
+
 def _reader(kind: str, tool: str, text: Callable[[Store, Instance], str]) -> Callable:
     def run(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> Done:
         cause = _cause(inst, tool, store, n)
@@ -624,6 +629,11 @@ READ_TOOLS = (
     SeatTool("loanbook_get", lambda s, i: "Get the bank's loan book: loans, repayments and applications.",
              lambda s, i: {"type": "object", "properties": {}}, _reader("loans", "loanbook_get", _loan_book),
              _connected("loans")),
+    SeatTool("clients_get", lambda s, i: ("Get the firm's client records: each client, who subscribed and when, its "
+                                           "plan, what it has connected, its assistant's runs and letters, and fees "
+                                           "received, with totals."),
+             lambda s, i: {"type": "object", "properties": {}}, _reader("clients", "clients_get", _client_records),
+             _connected("clients")),
 )
 
 
