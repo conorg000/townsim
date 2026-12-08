@@ -1091,14 +1091,13 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
     act(s, t.adult1, "stop", step="end the household's subscription", id=sub.id)
     out = act(s, t.adult1, "stop", expect=False, step="stop a subscription that has ended", id=sub.id)
     assert out.msg.startswith(f"Not done: {sub.id} ended on {date_text(s.day)}"), out.msg
-    # putting money by: the refusal names move_money, and a rule may carry it out each week
+    # putting money by: a standing payment to the household's own savings (wave 4, C1), or a rule each week
     if not has_savings(s, t.plain):
         skip(seed, "a standing payment to the household's savings", "the household has no savings")
     else:
-        out = act(s, t.adult1, "standing_payment", expect=False, step="a standing payment to the household's savings",
+        out = act(s, t.adult1, "standing_payment", step="a standing payment to the household's savings",
                   to="savings", amount=20, day="Friday", start="", weeks=0)
-        assert out.msg == ("Not done: Money is moved between your household's account and its savings with move_money; "
-                           "a standing payment goes to someone else."), out.msg
+        assert out.msg.startswith("Set up (") and "$20.00 to savings each Friday" in out.msg, out.msg
         act(s, t.adult1, "set_rule", step="a rule that puts money by each week", name="put by",
             when={"weekday": DAYS[dow(s.day)]}, do={"op": "move_money", "from": "household", "to": "savings",
                                                     "amount": 20})

@@ -21,7 +21,7 @@ from townsim.town import jobs, names, obligations
 from townsim.town.acts import (LONGEST_NAME, SAVINGS_WORDS, Act, OpSpec, account_names, account_of, accounts_of,
                                clean_text, controls, cut, dollars, fits, from_account, has_savings, is_instance, knows,
                                name_of_who, not_a_person,
-                               not_money, register, resolve, shown, state_limits, to_cents)
+                               not_money, register, resolve, savings_of, shown, state_limits, to_cents)
 from townsim.town.clock import DAYS, date_in, date_text, dow, parse_date, parse_near, unreadable, weekday
 from townsim.town.entities import Message, Request
 from townsim.town.obligations import money, name_of
@@ -128,6 +128,9 @@ def _payee(store: Store, act: Act) -> tuple[str | None, str]:
     if who is None:
         if isinstance(to, str) and len(to) <= LONGEST_NAME and "savings" in to.casefold():
             if to.strip().casefold() in SAVINGS_WORDS and has_savings(store, _own(store, act)):
+                if (_lane_b(store) and act.op == "standing_payment"          # a standing transfer to its own savings
+                        and _source(store, act) == _own(store, act)):          # (wave 4, C1)
+                    return savings_of(_own(store, act)), "savings"
                 if _lane_b(store):
                     what = "a standing payment" if act.op == "standing_payment" else "a payment"
                     return None, (f"Money is moved between your household's account and its savings with move_money; "

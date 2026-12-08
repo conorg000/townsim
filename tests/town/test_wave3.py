@@ -322,7 +322,8 @@ def test_with_lane_b_household_energy_is_at_most_70_a_week_and_the_rest_moves_to
         assert obligations.cents_now(s, energy) == min(7000, drawn[h.id][0]), h.id
         moved = drawn[h.id][0] - min(7000, drawn[h.id][0])
         carved = round(bills.yearly_regular(s, h.id) / 52)
-        assert desks._level(s, h.id).base_cents == max(0, drawn[h.id][1] + moved - carved), h.id
+        level = min(drawn[h.id][1] + moved, desks.ordinary_level(s, h.id))          # of ordinary size (wave 4, C1)
+        assert desks._level(s, h.id).base_cents == max(0, level - carved), h.id
         for d in s.where("dues", obligation=energy.id):
             if d.status == "due" and not d.paid:
                 assert d.cents == obligations.cents_now(s, energy)

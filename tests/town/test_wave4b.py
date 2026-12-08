@@ -443,3 +443,103 @@ def test_b5_without_lane_b_the_old_words_stay():
     ob = next(o for o in s.all("obligations") if o.kind == "rent" and o.status == "active" and s.has("households", o.payer))
     p = s.get("households", ob.payer).members[0]
     assert "Stopping it is recorded as a breach." in apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0).msg
+
+
+# --- C1: everyday spending is of ordinary size; the rest is saved ----------------------------------------------------
+
+def _lumps(seed):
+    """Each household's weekly everyday spending as drawn without lane B, with what its energy was drawn above the
+    most a household's energy comes to (wave 3, S9): the old lump."""
+    from town.test_in_use import FAMILIES
+    from townsim.town import gen, standards
+    s = gen.generate(seed, FAMILIES)
+    out = {}
+    for h in s.all("households"):
+        ob = next((o for o in s.where("obligations", payer=h.id) if o.cannot_stop == "living"), None)
+        energy = next((o for o in s.where("obligations", payer=h.id) if o.cannot_stop == "energy"), None)
+        if ob is not None:
+            out[h.id] = ob.cents + (max(0, energy.cents - standards.ENERGY_MOST_CENTS) if energy else 0)
+    return out
+
+
+def _saving(s, h):
+    from townsim.town.acts import savings_of
+    return [o for o in s.where("obligations", payer=h) if o.payee == savings_of(h) and o.status in ("active", "breached")]
+
+
+def _ages(s, h):
+    members = [s.get("people", p) for p in s.get("households", h).members]
+    return sum(1 for p in members if p.age >= 18), sum(1 for p in members if p.age < 18)
+
+
+def test_c1_card_spending_is_drawn_at_an_ordinary_level_and_the_rest_of_the_lump_is_a_weekly_transfer_to_savings():
+    from townsim.town import desks
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        lumps = _lumps(seed)
+        for h, lump in lumps.items():
+            card = desks.everyday(s, h).cents
+            weekly = round(bills.yearly_regular(s, h) / 52)
+            saved = sum(o.cents for o in _saving(s, h))
+            adults, children = _ages(s, h)
+            drawn = card + weekly                            # the card's level before the carve for bills
+            assert drawn + saved == lump, (seed, h)
+            if lump >= 26000 * adults + 12000 * children:
+                assert 17000 * adults + 7000 * children <= drawn <= 26000 * adults + 12000 * children, (seed, h)
+            assert drawn <= lump and card >= 0
+            assert bool(saved) == (drawn < lump), (seed, h)
+            assert desks.band(s, h) == (round(card * 0.9), round(card * 1.1)), (seed, h)
+
+
+def test_c1_the_savings_transfer_goes_on_the_day_the_main_wage_comes_and_a_member_can_stop_or_change_it():
+    from townsim.town import clock
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    h = next(h.id for h in s.all("households") if _saving(s, h.id))
+    ob = _saving(s, h)[0]
+    assert ob.kind == "standing" and ob.every == 7 and ob.memo == "standing payment to savings"
+    wages = [o for o in s.where("obligations", payee=h) if o.kind == "wage" and o.status == "active"]
+    if wages:
+        assert clock.dow(ob.first) == clock.dow(max(wages, key=lambda o: o.cents).first)
+    p = bills.holder(s, h)
+    out = apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0)
+    assert out.ok and out.msg == "Stopped: standing payment to savings.", out.msg
+    out = apply_act(s, Act(p, p, "standing_payment", {"to": "savings", "amount": 150, "day": "Friday", "weeks": 0}), 0)
+    assert out.ok and out.msg.startswith("Set up (") and "$150.00 to savings each Friday" in out.msg, out.msg
+    assert _saving(s, h)[0].cents == 15000
+
+
+def test_c1_over_52_scripted_weeks_what_goes_out_and_into_savings_stays_within_2_percent_of_what_was_drawn():
+    """Each Saturday morning the card's level and the transfer to savings in force, with the regular bills issued in
+    the year, come within 2% of 52 weeks of the old lump, for each household whose people left both as they were; and
+    what was taken falls short of it by more only where the account ran dry (a week's card purchases declined)."""
+    from townsim.town import clock, desks, obligations
+    from townsim.town.acts import savings_of
+    s = opened(3)
+    lumps = _lumps(3)
+    first = {h: [o.id for o in _saving(s, h)] for h in lumps}
+    asked = {h: 0 for h in lumps}
+    replier = scripted()
+    for _ in range(364):
+        if clock.dow(s.day) == 5:
+            for h in lumps:
+                card = desks.everyday(s, h)
+                asked[h] += obligations.cents_now(s, card) if card is not None else 0
+                asked[h] += sum(o.cents for o in _saving(s, h) if o.id in first[h] and o.first <= s.day)
+        loop.run_day(s, replier, Keys("t"))
+    changed = {c.id for c in s.changes if c.table == "obligations" and c.cause.startswith("op:")
+               and c.field in ("cents", "status", "next_cents")}
+    kept = 0
+    for h, lump in lumps.items():
+        ids = first[h] + [desks.everyday(s, h).id if desks.everyday(s, h) else ""]
+        regular = sum(b.cents for b in s.all("bills") if s.get("billings", b.billing).account == h
+                      and s.get("billings", b.billing).kind in bills.REGULAR and 0 <= b.issued < 364)
+        if not changed & set(ids):
+            kept += 1
+            assert abs(asked[h] + regular - 52 * lump) <= 0.02 * 52 * lump, (h, asked[h] + regular, 52 * lump)
+        taken = sum(t.cents for t in s.ledger.transfers if t.src == h and t.dst in (obligations.CARD, savings_of(h))
+                    and t.cause.startswith("routine:collect:"))
+        if abs(taken + regular - 52 * lump) > 0.02 * 52 * lump:
+            adults = set(obligations.people_of(s, h))
+            assert any(n.to in adults and "the card was declined" in n.text for n in s.all("notices")), h
+    assert kept >= len(lumps) // 2

@@ -407,6 +407,15 @@ def _carve(store: Store, cause: str) -> None:
         lv = desks._level(store, h.id)
         if lv is not None:
             store.set("spending", lv.id, cause, base_cents=max(0, lv.base_cents - weekly))
+        over = weekly - ob.cents                         # bills above the card's level come out of what is saved (C1)
+        for sv in [o for o in store.where("obligations", payer=h.id) if o.memo == desks.SAVINGS_MEMO
+                   and o.status in obligations.SCHEDULED]:
+            if over > 0:
+                cut = min(over, sv.cents)
+                _lower(store, sv, sv.cents - cut, cause)
+                if cut == sv.cents:
+                    store.set("obligations", sv.id, cause, status="stopped", stopped_on=store.day)
+                over -= cut
     for o in store.all("orgs"):
         if o.kind != "shop":
             continue

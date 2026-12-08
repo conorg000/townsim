@@ -237,14 +237,13 @@ def test_stop_on_a_payment_stopped_ended_or_repaid_and_on_an_ended_subscription_
 
 
 @pytest.mark.parametrize("seed", [2, 3])
-def test_putting_money_by_names_move_money_and_a_rule_may_do_it_each_week(seed):
+def test_putting_money_by_is_a_standing_payment_to_savings_or_a_rule_each_week_and_a_payment_names_move_money(seed):
     from townsim.town import acts, rules
     s = town(seed)
     h = next(x for x in s.all("households") if adults(s, x.id) and acts.has_savings(s, x.id))
     who = adults(s, h.id)[0]
     out = do(s, who, "standing_payment", to="savings", amount=20, day="Friday", start="", weeks=0)
-    assert out.msg == ("Not done: Money is moved between your household's account and its savings with move_money; a "
-                       "standing payment goes to someone else."), out.msg
+    assert out.ok and "$20.00 to savings each Friday" in out.msg, out.msg          # wave 4, C1
     out = do(s, who, "pay", to="savings", amount=20)
     assert out.msg.endswith("with move_money; a payment goes to someone else. Nothing was paid."), out.msg
     out = do(s, who, "set_rule", name="put by", when={"weekday": clock.DAYS[clock.dow(s.day)]},

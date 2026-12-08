@@ -269,7 +269,8 @@ def test_card_spending_is_lowered_by_the_weekly_equivalent_of_the_regular_bills(
         yearly = bills.yearly_regular(s, h.id)
         ob = desks.everyday(s, h.id)
         moved = max(0, energy[h.id] - 7000)                 # energy over $70 a week is everyday spending (wave 3, S9)
-        assert ob.cents == before[h.id] + moved - round(yearly / 52), h.id
+        level = min(before[h.id] + moved, desks.ordinary_level(s, h.id))    # of ordinary size (wave 4, C1)
+        assert ob.cents == level - round(yearly / 52), h.id
         assert desks._level(s, h.id).base_cents == ob.cents
 
 

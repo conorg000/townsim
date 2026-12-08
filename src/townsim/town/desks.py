@@ -222,11 +222,54 @@ def card_spending(store: Store, cause: str) -> None:
                    and o.status in obligations.SCHEDULED), None)
         if ob is None:
             continue
-        moved = _ordinary_energy(store, h.id, cause)
-        if moved:
-            _set_cents(store, ob, ob.cents + moved, cause)
+        lump = ob.cents + _ordinary_energy(store, h.id, cause)
+        level = min(lump, ordinary_level(store, h.id))
+        if level != ob.cents:
+            _set_cents(store, ob, level, cause)
         store.set("obligations", ob.id, cause, payee=obligations.CARD, memo=obligations.EVERYDAY)
         store.add("spending", SpendingLevel(store.new_id("sl", cause), h.id, obligations.cents_now(store, ob)), cause)
+        if lump > level:
+            _to_savings(store, h.id, lump - level, cause)
+
+
+ADULT_WEEK = (170, 260)              # wave 4, C1: an adult's ordinary week of card spending, in dollars
+CHILD_WEEK = (70, 120)               # and a child's
+
+
+def ordinary_level(store: Store, household: str) -> int:
+    """Wave 4, C1: a household's ordinary weekly card spending, drawn on its own stream: a rate for its adults within
+    `ADULT_WEEK` and one for its children within `CHILD_WEEK`, in whole dollars."""
+    rng = random.Random(f"everyday-level:{store.seed}:{household}")
+    adult, child = rng.uniform(*ADULT_WEEK), rng.uniform(*CHILD_WEEK)
+    ages = [store.get("people", p).age for p in store.get("households", household).members if store.has("people", p)]
+    adults = sum(1 for a in ages if a >= obligations.ADULT)
+    return round(adults * adult + (len(ages) - adults) * child) * 100
+
+
+SAVINGS_MEMO = "standing payment to savings"
+
+
+def _to_savings(store: Store, household: str, cents: int, cause: str) -> None:
+    """Wave 4, C1: what was drawn above a household's ordinary card spending goes each week to its own savings, by a
+    standing payment of its own on the day its main wage comes (Monday without one), stopped or changed as any
+    standing payment is. It began as many weeks before the opening (up to `statement.PAST_WEEKS`) as the savings it
+    has paid into hold, so that what its statement shows before the opening adds up."""
+    from townsim.town.acts import savings_of
+    from townsim.town.statement import PAST_WEEKS
+    savings = savings_of(household)
+    if not store.ledger.has(savings):
+        store.open_account(savings, cause)
+    wages = [o for o in store.where("obligations", payee=household) if o.kind == "wage"
+             and o.status in obligations.SCHEDULED]
+    day = dow(max(wages, key=lambda o: (o.cents, id_key(o.id))).first) if wages else 0
+    first = store.day + (day - dow(store.day)) % 7
+    adults = [p for p in store.get("households", household).members
+              if store.has("people", p) and store.get("people", p).age >= obligations.ADULT]
+    ob = obligations.create(store, kind="standing", payer=household, payee=savings, cents=cents, first=first, every=7,
+                            memo=SAVINGS_MEMO, ends="payer", made_by=adults[0] if adults else "", cause=cause)
+    weeks = min(PAST_WEEKS, store.balance(savings) // cents)
+    if weeks > 0:
+        store.set("obligations", ob, cause, since=first - 7 * weeks)
 
 
 def _ordinary_energy(store: Store, household: str, cause: str) -> int:
