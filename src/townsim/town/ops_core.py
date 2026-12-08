@@ -1052,9 +1052,11 @@ def _do_read(store: Store, act: Act, cause: str) -> str:
         text = agreements_text(store, own)
         order = facts.standing_order(store, own)
         return "\n".join(order + ([] if text == "nothing" and order else [text]))
-    if what == "account in full":
-        return statement_text(store, statement(store, own, back=28, max_lines=60), act.actor)
-    return statement_text(store, statement(store, own), act.actor)
+    st = statement(store, own, back=28, max_lines=60) if what == "account in full" else statement(store, own)
+    if _lane_b(store) and store.has("instances", act.actor):        # the bank's own service: no forecast (wave 4, B4c)
+        from townsim.town.statement import bank_text
+        return bank_text(store, st, act.actor)
+    return statement_text(store, st, act.actor)
 
 
 def _check_pay_told(store: Store, act: Act) -> str | None:

@@ -286,3 +286,117 @@ def test_b3_needs_both_an_account_that_can_pay_and_the_letters():
     s.set("connections", cn.id, "routine:test", scope="read", weekly_cents=0)
     assert not bills.handed(s, "h1")
 
+
+
+# --- B4: the bank shows what a bank shows ---------------------------------------------------------------------------
+
+def _shared(s):
+    return next(h.id for h in s.all("households") if len([p for p in h.members if s.get("people", p).age >= 18]) > 1)
+
+
+def test_b4a_a_payment_by_hand_on_a_shared_account_names_who_made_it():
+    from townsim.town.acts import Act, apply_act
+    from townsim.town.statement import line_rows, statement
+    s = opened(3)
+    h = _shared(s)
+    adults = [p for p in s.get("households", h).members if s.get("people", p).age >= 18]
+    who = adults[-1]
+    friend = next(p.id for p in s.all("people") if p.household != h and p.age >= 18)
+    out = apply_act(s, Act(who, who, "pay", {"to": s.get("people", friend).name, "amount": 12, "note": "for lunch"}), 0)
+    assert out.ok, out.msg
+    rows = line_rows(s, statement(s, h).lines, adults[0])
+    line = next(r for r in rows if '"for lunch"' in r)
+    assert line.endswith(f"(by {s.get('people', who).name})"), line
+    theirs = line_rows(s, statement(s, s.get("people", friend).household).lines)
+    assert not next(r for r in theirs if '"for lunch"' in r).endswith(")")         # the payee's bank names no one
+
+
+def test_b4a_a_payment_from_a_one_adult_account_or_without_lane_b_names_no_one():
+    from town.test_in_use import FAMILIES
+    from townsim.town import gen
+    from townsim.town.acts import Act, apply_act
+    from townsim.town.statement import line_rows, statement
+    s = gen.generate(3, FAMILIES)
+    h = _shared(s)
+    who = [p for p in s.get("households", h).members if s.get("people", p).age >= 18][-1]
+    friend = next(p.id for p in s.all("people") if p.household != h and p.age >= 18)
+    assert apply_act(s, Act(who, who, "pay", {"to": s.get("people", friend).name, "amount": 12, "note": "lunch"}), 0).ok
+    assert not any("(by " in r for r in line_rows(s, statement(s, h).lines))
+
+
+def _accounts_read(s):
+    from townsim.town.acts import has_savings, savings_of
+    out = []
+    for h in s.all("households"):
+        out.append(h.id)
+        if has_savings(s, h.id):
+            out.append(savings_of(h.id))
+    out += [o.id for o in s.all("orgs") if not o.outside and s.ledger.has(o.id)]
+    return out
+
+
+def test_b4b_every_account_reaches_eight_weeks_back_and_its_lines_add_up_to_the_balance_brought_forward():
+    from townsim.town import statement as ST
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        assert not [t for t in s.ledger.transfers if t.t < 0]           # records for reading, not transfers
+        for account in _accounts_read(s):
+            past = ST.past_lines(s, account)
+            assert past and past[0].day == -7 * ST.PAST_WEEKS and past[0].other == ST.OPENING, (seed, account)
+            assert all(-7 * ST.PAST_WEEKS <= x.day < 0 for x in past)
+            opening = sum(t.cents for t in s.ledger.transfers if t.dst == account and t.src == ST.OPENING)
+            assert sum(x.cents for x in past) == opening, (seed, account)
+            st = ST.statement(s, account, back=28, max_lines=400)
+            assert st.since == -28 and not any(x.other == ST.OPENING for x in st.lines), (seed, account)
+            if len(past) > 1 and past[-1].day >= -28:                       # an untouched savings account shows nothing
+                assert st.lines[0].day < 0, (seed, account)
+            assert ST.statement(s, account, back=70, max_lines=400).lines[0].other == ST.OPENING
+
+
+def test_b4b_the_past_shows_the_standing_agreements_and_the_bills_the_memory_lists():
+    import re
+    from townsim.town import in_use, statement as ST
+    from townsim.town.obligations import money
+    s = opened(3)
+    for h in s.all("households"):
+        rent = [o for o in s.where("obligations", payer=h.id) if o.kind == "rent" and o.status == "active"]
+        for ob in rent:
+            days = in_use.instalments(ob, -56, -1)
+            got = [x for x in ST.past_lines(s, h.id) if x.other == ob.payee and x.cents == -ob.cents]
+            assert [x.day for x in got] == days, (h.id, ob.id)
+    for inst in s.all("instances"):
+        m = re.search(r"Bills paid: ([^\n]+)\.", inst.notes)
+        if not m:
+            continue
+        for ref, cents in re.findall(r"([A-Z]-\d{6}) .+? (\$[\d,]+\.\d\d)", m.group(1)):
+            b = next(x for x in s.all("bills") if x.ref == ref)
+            line = next(x for x in ST.past_lines(s, inst.client) if ref in x.memo)
+            assert (line.day, money(-line.cents)) == (b.paid_on, cents)
+            assert ST.other_and_memo(s, line).endswith("(by Wrenfold Assistant)")
+
+
+def test_b4b_the_statement_on_the_opening_morning_reads_back_before_it():
+    from townsim.town import facts, views
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    p = bills.holder(s, "h2")
+    out = apply_act(s, Act(p, p, "read", {"what": "account in full"}), 0)
+    assert "In and out since Monday 2 February:" in out.msg and "balance brought forward" not in out.msg
+    page = _page(s, p)
+    assert "In and out since Monday 16 February:" in page
+
+
+def test_b4c_the_assistants_bank_tool_gives_balance_lines_and_agreements_with_next_dates_and_no_projection():
+    from townsim.town import seat_tools as ST
+    from townsim.town.acts import Act, apply_act
+    s = opened(3)
+    inst = _inst(s, "h1")
+    done = ST.run_tool(s, inst, "bank_get_account", {}, ST.Ctx(), 0)
+    assert done.ok
+    assert "Lowest point" not in done.text and "projected" not in done.text.lower()
+    assert done.text.startswith("Balance: ")
+    assert "Standing payments and agreements" in done.text and "next " in done.text
+    tool = next(t for t in ST.tools_for(s, inst) if t["function"]["name"] == "bank_get_account")
+    assert "projected" not in tool["function"]["description"]
+    p = bills.holder(s, "h1")
+    assert "Lowest point" in apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg     # people keep theirs

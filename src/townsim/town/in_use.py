@@ -1302,6 +1302,8 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
         bills.readdress(store, cause)       # the bills' letters of the past are the adult's who deals with them (F1)
         for c in clients:
             store.set("instances", c.inst, cause, notes=memory(store, c, asked.get(c.client)))
+        from townsim.town import pastlines
+        pastlines.write(store, cause)       # what each statement shows of the weeks before (wave 4, B4b)
         seen = seat_texts.highest(store)
         for c in clients:
             store.set("instances", c.inst, cause, seen=seen)

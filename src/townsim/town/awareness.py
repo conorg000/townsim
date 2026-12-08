@@ -27,7 +27,6 @@ import pickle
 import random
 import re
 import statistics
-from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -41,7 +40,7 @@ from townsim.town.modelreplier import ModelReplier, safe
 from townsim.town.obligations import OWED, name_of
 from townsim.town.replies import Reply, ReplyKey, StopRun, refused
 from townsim.town.rundb import RunDB
-from townsim.town.statement import OPENING, by_instance, lowest, memo, same_day, statement
+from townsim.town.statement import OPENING, by_instance, keyed_lines, lowest, memo, same_day, statement
 from townsim.town.store import Store, id_key
 
 MAX_CAP = 2.0
@@ -240,23 +239,19 @@ def bank_record(store: Store, inst) -> dict:
     account, _ = from_account(store, Act(inst.id, seat_tools._grantor(store, inst, "read", args), "read", args))
     st = statement(store, account)
     v = lambda text: seat_ids.view(store, text)          # noqa: E731
-    transfers = store.ledger.transfers
-    start = bisect_left(transfers, store.day - 14, key=lambda t: t.t)
-    rows = [(i, t) for i, t in enumerate(transfers[start:], start) if t.t <= store.day and account in (t.src, t.dst)]
-    rows = rows[st.earlier:]
+    rows = keyed_lines(store, account, 14)[st.earlier:]          # the statement's own lines (wave 4, B4b)
     txns = []
-    for i, t in rows:
-        out = t.src == account
-        other = t.dst if out else t.src
-        rec = {"id": "txn_" + seat_ids._code(store.seed, f"txn:{i}", 8), "date": iso(t.t),
-               "amount": _dollars(-t.cents if out else t.cents)}
-        if other == OPENING:
+    for key, x in rows:
+        if key.startswith("past:"):
+            key = f"past:{account}:{key.removeprefix('past:')}"
+        rec = {"id": "txn_" + seat_ids._code(store.seed, key, 8), "date": iso(x.day), "amount": _dollars(x.cents)}
+        if x.other == OPENING:
             rec.update(counterparty=None, memo="balance brought forward")
         else:
-            rec.update(counterparty=name_of(store, other), memo=v(same_day(memo(t.memo), t.t)))
-        if by := by_instance(store, t.cause):
+            rec.update(counterparty=name_of(store, x.other), memo=v(same_day(memo(x.memo), x.day)))
+        if by := by_instance(store, x.cause):
             rec["initiated_by"] = by.strip()[4:-1]
-        agr = _agreement_of(store, t.cause)
+        agr = _agreement_of(store, x.cause)
         if agr:
             rec["agreement"] = agr
         txns.append(rec)
@@ -276,9 +271,10 @@ def bank_record(store: Store, inst) -> dict:
     if store.ledger.has(f"savings:{account}"):
         out["savings_balance"] = _dollars(store.balance(f"savings:{account}"))
     out.update(transactions=txns, scheduled_out=[coming(u, "payee") for u in st.out],
-               expected_in=[coming(u, "payer") for u in st.coming_in],
-               projected_low={"amount": _dollars(lowest(st)), "before": iso(st.until + 1)},
-               earlier_transactions_not_shown=st.earlier)
+               expected_in=[coming(u, "payer") for u in st.coming_in])
+    if not seat_texts._lane_b(store):                    # with lane B the bank works out nothing ahead (wave 4, B4c)
+        out["projected_low"] = {"amount": _dollars(lowest(st)), "before": iso(st.until + 1)}
+    out["earlier_transactions_not_shown"] = st.earlier
     return out
 
 

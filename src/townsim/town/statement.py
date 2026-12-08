@@ -104,13 +104,14 @@ AGREEMENT_LINES = 40
 
 class Line(NamedTuple):
     """One transfer. `cents` is negative when money left the account; `cause` is the
-    transfer's own."""
+    transfer's own; `account` the account whose statement it is on, when known."""
 
     day: int
     other: str
     cents: int
     memo: str
     cause: str = ""
+    account: str = ""
 
 
 MOVED = "moved between your own accounts"
@@ -124,6 +125,7 @@ def mover(line: Line) -> str:
 
 
 OPENING = "outside:opening"          # where the generator's opening balances come from (`gen.OPENING`)
+PAST_WEEKS = 8                       # how far a statement reaches back before the opening morning (`pastlines`)
 
 
 def other_and_memo(store: Store, line: Line, reader: str = "") -> str:
@@ -136,7 +138,22 @@ def other_and_memo(store: Store, line: Line, reader: str = "") -> str:
     if who and reader and who != reader and store.has("people", who):
         way = "from" if line.cents > 0 else "to"
         return f"{store.get('people', who).name} moved {money(abs(line.cents))} {way} {name_of(store, line.other)}"
-    return f"{name_of(store, line.other)}  {same_day(memo(line.memo), line.day)}{by_instance(store, line.cause)}"
+    return (f"{name_of(store, line.other)}  {same_day(memo(line.memo), line.day)}"
+            f"{by_instance(store, line.cause) or by_hand(store, line)}")
+
+
+def by_hand(store: Store, line: Line) -> str:
+    """With lane B, ` (by <name>)` for money paid out by hand from an account more than one adult holds, as a bank
+    names the cardholder (wave 4, B4a); else ""."""
+    if line.cents >= 0 or not line.account or not store.has("households", line.account) or not store.all("billings"):
+        return ""
+    from townsim.town.acts import actor_of_cause
+    who = actor_of_cause(line.cause)
+    if not store.has("people", who):
+        return ""
+    adults = [p for p in store.get("households", line.account).members
+              if store.has("people", p) and store.get("people", p).age >= 18]
+    return f" (by {store.get('people', who).name})" if len(adults) > 1 else ""
 
 
 def by_instance(store: Store, cause: str) -> str:
@@ -173,21 +190,44 @@ class Statement(NamedTuple):
     earlier: int
 
 
-def statement(store: Store, account: str, back: int = 14, ahead: int = 7, max_lines: int = 25) -> Statement:
-    lines = []
+def past_lines(store: Store, account: str) -> list[Line]:
+    """The lines `account`'s statement shows before the opening morning (`pastlines`), oldest first; none for an
+    account without them. A line someone made by hand or an assistant made carries them in its cause, as a
+    transfer's does."""
+    if not store.has("pastlines", account):
+        return []
+    return [Line(d, other, cents, text, f"op:{by}:pay:past" if by else "past", account)
+            for d, other, cents, text, by in store.get("pastlines", account).lines]
+
+
+def keyed_lines(store: Store, account: str, back: int) -> list[tuple[str, Line]]:
+    """Each line of `account` from `store.day - back` to today, oldest first, with a key of its own: `txn:<i>` for the
+    ledger's transfer `i`, `past:<k>` for the `k`th line before the opening. With lines before the opening, the
+    opening morning's balance is not a line: their balance brought forward stands for it."""
+    past = past_lines(store, account)
+    out = [(f"past:{k}", x) for k, x in enumerate(past) if x.day >= store.day - back]
     transfers = store.ledger.transfers                  # in time order, so only the last `back` days are read
-    for t in transfers[bisect_left(transfers, store.day - back, key=lambda t: t.t):]:
+    start = bisect_left(transfers, store.day - back, key=lambda t: t.t)
+    for i, t in enumerate(transfers[start:], start):
         if t.t <= store.day and account in (t.src, t.dst):
+            if past and t.src == OPENING:
+                continue
             if t.src == account:
-                lines.append(Line(t.t, t.dst, -t.cents, t.memo, t.cause))
+                out.append((f"txn:{i}", Line(t.t, t.dst, -t.cents, t.memo, t.cause, account)))
             else:
-                lines.append(Line(t.t, t.src, t.cents, t.memo, t.cause))
+                out.append((f"txn:{i}", Line(t.t, t.src, t.cents, t.memo, t.cause, account)))
+    return out
+
+
+def statement(store: Store, account: str, back: int = 14, ahead: int = 7, max_lines: int = 25) -> Statement:
+    lines = [x for _, x in keyed_lines(store, account, back)]
     earlier = max(0, len(lines) - max_lines)
     ups = upcoming(store, account, ahead)
     out = [u for u in ups if u.out]
     balance = store.balance(account)
+    since = store.day - back if store.has("pastlines", account) else max(0, store.day - back)
     return Statement(account, store.day, balance, lines[earlier:], out, [u for u in ups if not u.out],
-                     balance - sum(u.cents for u in out), max(0, store.day - back), store.day + ahead, earlier)
+                     balance - sum(u.cents for u in out), since, store.day + ahead, earlier)
 
 
 def _overdue(store: Store, u: Upcoming) -> bool:
@@ -232,6 +272,57 @@ def statement_text(store: Store, st: Statement, reader: str = "") -> str:
     rows.append(f"Expected in by {date_text(st.until)}:")
     rows += _coming(store, st.coming_in)
     rows.append(lowest_line(st))
+    return "\n".join(rows)
+
+
+def next_due(store: Store, ob) -> tuple[int, bool] | None:
+    """(day, overdue) of the next instalment of `ob` still to be taken: its earliest one owed past its day, else the
+    first from today on; None for one with none to come."""
+    from townsim.town.obligations import owed_dues
+    owed = sorted(d.day for d in owed_dues(store, ob.id))
+    if owed:
+        return owed[0], True
+    if ob.status not in SCHEDULED:
+        return None
+    if ob.every == 0:
+        return (ob.first, False) if ob.first >= store.day else None
+    k = max(0, -(-(store.day - ob.first) // ob.every))
+    day = ob.first + k * ob.every
+    return (day, False) if ob.last is None or day <= ob.last else None
+
+
+def standing_rows(store: Store, account: str) -> list[str]:
+    """Each standing payment and agreement in force that `account` pays or is paid, as a bank lists them: what it
+    is, its sum and how often, the other side, and the day of its next payment (or since when it is overdue)."""
+    mine = [ob for ob in store.all("obligations") if account in (ob.payer, ob.payee) and ob.status in SCHEDULED]
+    rows = []
+    for ob in [o for o in mine if o.payer == account] + [o for o in mine if o.payer != account]:
+        nxt = next_due(store, ob)
+        if nxt is None:
+            continue
+        when = f"overdue since {date_text(nxt[0])}" if nxt[1] else f"next {date_text(nxt[0])}"
+        if ob.payee == CARD:
+            rows.append(f"  Everyday spending by card: about {money(cents_now(store, ob))} a week, totalled on "
+                        f"Saturdays, {when}")
+            continue
+        how = "once" if ob.every == 0 else {1: "every day", 7: "every week", 28: "every 4 weeks"}.get(
+            ob.every, f"every {ob.every} days")
+        party = f"to {name_of(store, ob.payee)}" if ob.payer == account else f"from {name_of(store, ob.payer)}"
+        rows.append(f"  {memo(ob.memo)}, {money(cents_now(store, ob))} {how} {party}, {when} ({ob.id})")
+    return rows or ["  nothing"]
+
+
+def bank_text(store: Store, st: Statement, reader: str = "") -> str:
+    """What a bank's own service gives for an account (wave 4, B4c): its balance, its lines, and its standing
+    payments and agreements with their next dates; nothing it works out ahead."""
+    rows = [f"Balance: {money(st.balance)}", *savings_line(store, st.account), f"In and out since {date_text(st.since)}:"]
+    if st.earlier:
+        rows.append(f"  ({st.earlier} earlier lines not shown)")
+    rows += line_rows(store, st.lines, reader)
+    if not st.lines and not st.earlier:
+        rows.append("  nothing")
+    rows.append("Standing payments and agreements:")
+    rows += standing_rows(store, st.account)
     return "\n".join(rows)
 
 

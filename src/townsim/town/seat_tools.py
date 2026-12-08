@@ -685,6 +685,9 @@ def _bank_schema(store: Store, inst: Instance) -> dict:
 
 READ_TOOLS = (
     SeatTool("bank_get_account", lambda s, i: ("Get a connected bank account: balance, transactions since the start of "
+                                                "the statement, and the standing payments and agreements with their "
+                                                "next dates." if _lane_b(s) else
+                                                "Get a connected bank account: balance, transactions since the start of "
                                                 "the statement, scheduled payments and expected deposits, and the "
                                                 "projected low balance over the next week."),
              _bank_schema, _run_bank_get, _connected("account")),

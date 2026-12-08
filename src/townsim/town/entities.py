@@ -858,6 +858,17 @@ class PastFee:
 
 
 @dataclass
+class PastLines:
+    """What the bank statement of account `id` shows for the weeks before the opening morning (wave 4, B4): records
+    for reading, since the books begin on day 0 and no transfer is dated before it. Each line is [day, the other
+    account, cents (negative when money left), memo, who made it ("" when no one did by hand)], oldest first; the
+    first is the balance brought forward, so that the lines add up to the balance the books begin with."""
+
+    id: str
+    lines: list = field(default_factory=list)
+
+
+@dataclass
 class Heard:
     """Something that reached people through a channel of the place on `day` (lane B: `hearing`): of `kind`, in
     the past tense (`text`), for each person in `to`; `about` is what it is about (the one a letter reached, the

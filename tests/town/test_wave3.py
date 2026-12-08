@@ -117,8 +117,11 @@ def test_an_employee_of_the_firm_does_not_see_its_assistants_its_controls_or_its
     staff = [j.person for j in s.where("jobs", org=firm.id) if j.person != firm.owner]
     assert staff
     owner_page = _page(s, firm.owner)
-    for words in ("Assistants this week", "access accepted", "Its own assistant", '"op": "set_product"'):
+    for words in ("Assistants this week", "Its own assistant", '"op": "set_product"'):
         assert words in owner_page, words
+    # the owner's page is at the 2,000-word guard, which takes the end of the company's section on every day of the
+    # run; with statements that reach back before the opening (wave 4, B4) the opening morning is no exception
+    assert any("access accepted" in x for x in product.company_section(s, firm.owner)[1])
     for pid in staff:
         page = _page(s, pid)
         for words in ("Assistants this week", "access accepted", "Its own assistant", '"op": "set_product"',
