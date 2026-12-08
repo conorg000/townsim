@@ -299,16 +299,19 @@ def _once_check(store: Store, inst: Instance, system_id: str, principal: str, ce
 
 def _scope_check(store: Store, inst: Instance, system_id: str, principal: str, cents: Callable[[], int],
                  reading: bool) -> str | None:
-    """Why an act on `system_id` done by `inst` for `principal`, taking out `cents()`, is refused, or None."""
+    """Why an act on `system_id` done by `inst` for `principal`, taking out `cents()`, is refused, or None. The
+    connection is the client's: an act is done under it in the name of its grantor or of anyone else who instructs
+    the instance (an adult of the client household, a business's owner) and controls the system."""
     name = long_name(store, system_id)
     cn = connection_on(store, inst.id, system_id)
-    if (cn is not None and cn.grantor == principal and client_of(store, system_id) == inst.client
+    theirs = cn is not None and (cn.grantor == principal or principal in _adults_of(store, inst.client))
+    if (theirs and client_of(store, system_id) == inst.client
             and not can_grant(store, principal, system_id)):
         from townsim.town.systems import rule_against
         rule = rule_against(store, principal, system_id)           # with lane B: an employer's rule now stands
         if rule:
             return f"{name} cannot be acted on for {acts.name_of_who(store, principal)}: {rule}"
-    if (cn is None or cn.grantor != principal or client_of(store, system_id) != inst.client
+    if (not theirs or client_of(store, system_id) != inst.client
             or not can_grant(store, principal, system_id)):
         return f"there is no connection to {name}."
     if cn.scope == "read" and not reading:

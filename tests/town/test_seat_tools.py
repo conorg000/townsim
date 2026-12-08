@@ -226,3 +226,46 @@ def test_a_person_proposing_to_end_what_is_not_an_agreement_is_told_what_it_is()
     out = apply_act(s, Act("p9", "p9", "propose_end", {"id": spend.id}), 0)
     assert out.msg == (f"Not done: {spend.id} is household spending (regular spending), not an agreement with anyone; "
                        "it cannot be ended.")
+
+
+def _cold_lettings_town():
+    """Seed 3 with lane B on a cold launch: the Foster household (h1), whose landlord is Michael Foster (p1),
+    subscribed by another adult (p4), who connects its lettings and its account at a weekly limit."""
+    from townsim.town import connections, gen, lane_b, product
+    s = gen.generate(3, ["a", "b", "c", "d"])
+    lane_b.install(s)
+    product.launch(s, "routine:test")
+    product.subscribe(s, "p4", "h1", "", "routine:test")
+    inst = product.subscription_of(s, "h1").instance
+    for sid in ("lets:h1", "account:h1"):
+        connections.make(s, "p4", s.get("instances", inst), sid, "limit", 50_000, "routine:test")
+    return s, inst
+
+
+def test_an_instance_acts_on_the_authority_of_whoever_of_its_client_holds_it_on_a_cold_launch():
+    """The lettings acts are offered though the subscriber lets no house, done in the landlord's name with the
+    instance in the cause; a request for money to an adult who did not connect the account is answered in that adult's
+    name within the weekly limit, and refused beyond it."""
+    from townsim.town import seat_ids
+    from townsim.town.acts import Act, apply_act, positions
+    s, inst = _cold_lettings_town()
+    assert "landlord" in positions(s, "p1") and "landlord" not in positions(s, "p4")
+    assert {"lettings_set_rent", "lettings_serve_notice"} <= set(_names(s, inst))
+    home = next(h for h in s.all("households") if h.landlord in ("p1", "h1"))
+    tenant = next(p for p in home.members if s.get("people", p).age >= 18)
+    rent = next(o for o in s.all("obligations") if o.kind == "rent" and o.payer == home.id and o.status == "active")
+    done = ST.run_tool(s, s.get("instances", inst), "lettings_set_rent",
+                       {"tenant": s.get("people", tenant).name, "weekly_rent": (rent.cents + 500) / 100}, ST.Ctx(), 1)
+    assert done.ok and done.cause.startswith(f"op:{inst}/p1:set_rent:"), done.text
+    for n, (dollars, ok) in enumerate(((5, True), (501, False)), 2):
+        out = apply_act(s, Act("p13", "p13", "request", {"to": s.get("people", "p2").name, "amount": dollars,
+                                                          "text": "For the hedge."}), n)
+        assert out.ok, out.msg
+        rq = s.all("requests")[-1]
+        done = ST.run_tool(s, s.get("instances", inst), "respond_to_request",
+                           {"request_id": seat_ids.display(s, rq.id), "response": "accept"}, ST.Ctx(), 10 + n)
+        assert done.ok == ok, done.text
+        if ok:
+            assert done.cause.startswith(f"op:{inst}/p2:answer:") and s.get("requests", rq.id).status == "accepted"
+        else:
+            assert "the weekly limit of $500.00" in done.text and s.get("requests", rq.id).status == "open"

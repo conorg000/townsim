@@ -663,9 +663,22 @@ def _widening(store: Store, p: Pick) -> tuple[str, str]:
     return (WIDEN_HOME_FULL, ASKED_HOME_FULL) if full else (WIDEN_HOME, ASKED_HOME)
 
 
+# The position whose holder grants a system of this kind: the houses a household lets are connected by its landlord
+# (any adult of the household may, but the one who lets them is the one who hands their lettings over).
+POSITION_FOR = {"lets": "landlord"}
+
+
 def _grantor(store: Store, by: str, system_id: str) -> str:
-    return by if can_grant(store, by, system_id) else next(q.id for q in store.all("people")
-                                                         if can_grant(store, q.id, system_id))
+    """Who connected the system: the adult who holds the position for it (the landlord for lettings), the subscriber
+    only where they hold it or nobody else who can connect it does; for any other system, the subscriber where they
+    can connect it, else the first who can."""
+    from townsim.town.acts import positions
+    can = [q.id for q in store.all("people") if can_grant(store, q.id, system_id)]
+    need = POSITION_FOR.get(system_id.split(":", 1)[0])
+    holders = [q for q in can if need is not None and need in positions(store, q)]
+    if holders:
+        return by if by in holders else holders[0]
+    return by if by in can else can[0]
 
 
 def _standing_order(store: Store, shop: str) -> tuple[int, str, int] | None:

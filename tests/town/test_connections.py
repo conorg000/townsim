@@ -114,15 +114,19 @@ def test_limit_counts_an_open_agreement_proposal():
     assert _pay(s, 15).beyond and _pay(s, 10).ok
 
 
-def test_principal_is_grantor_and_cause_names_instance():
+def test_principal_is_of_the_client_and_cause_names_instance():
+    """The connection is the client's: an act under it is done in the name of its grantor or of another adult of the
+    client household (the cause naming the instance and that adult), never of someone outside it."""
     s = _varley()
     out = _pay(s, 5)
     assert out.ok and out.cause == "op:as1/p10:pay:d0.1"
     assert any(t.cause == out.cause and t.src == "h6" for t in s.ledger.transfers)
-    s.set("connections", "cn1", CAUSE, grantor="p3")
-    before = s.hash()
+    s.set("connections", "cn1", CAUSE, grantor="p3")          # someone outside the household is named its grantor
     out = _pay(s, 5)
-    assert out.beyond and out.msg == "Not done: there is no connection to the Wagner household's account and savings."
+    assert out.ok and out.cause == "op:as1/p10:pay:d0.1"     # p10 is still an adult of the client household
+    before = s.hash()
+    out = _pay(s, 5, principal="p3")                           # in an outsider's name: their own account, not connected
+    assert out.beyond and out.msg == "Not done: there is no connection to the Russo household's account and savings."
     assert s.hash() == before
 
 

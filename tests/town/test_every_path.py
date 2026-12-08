@@ -1774,15 +1774,10 @@ def test_every_tool_an_acting_instance_is_offered_can_be_used_on_the_first_morni
             assert "no connection" in msg and INTEGRATION[kind] in msg, msg
 
 
-LETS_GAP = ("left (a seat rule): a household that lets, subscribed by an adult who is not its landlord, has its houses "
-            "connected at a weekly limit (granted by the landlord) but is offered no lettings act, since the acts "
-            "offered are those of the subscriber's positions (`seat_tools._op_offered`, `client_person`)")
-
-
-def test_every_connection_to_act_offers_an_act_on_its_system(seed, request):
+def test_every_connection_to_act_offers_an_act_on_its_system(seed):
     """Each connection of an acting instance with access to act, on a system the product has acts for, has at least one
-    of those acts offered: an opening the client gave is one the assistant can take."""
-    from townsim.town.acts import positions
+    of those acts offered: an opening the client gave is one the assistant can take, whoever of the client holds the
+    position it needs (a household that lets, subscribed by an adult who is not its landlord, included)."""
     o, s = _opened(seed), in_use_world(seed)
     missing = []
     for inst in _acting_insts(s, o):
@@ -1791,11 +1786,49 @@ def test_every_connection_to_act_offers_an_act_on_its_system(seed, request):
             kind = cn.system.split(":", 1)[0]
             acts_there = {t.name for t in ST.INTEGRATION_TOOLS if kind in ST.KIND_OF.get(t.op, ())}
             if cn.scope != "read" and acts_there and not acts_there & offered:
-                landlord = "landlord" in positions(s, s.get("subscriptions", s.get("instances", inst).subscription).by)
-                missing.append((inst, kind, cn.scope, landlord))
-    if missing and all(kind == "lets" and not landlord for _, kind, _, landlord in missing):
-        request.node.add_marker(pytest.mark.xfail(strict=True, reason=LETS_GAP))
+                missing.append((inst, kind, cn.scope))
     assert not missing, missing
+
+
+def test_an_instance_acts_on_the_authority_of_whoever_of_its_client_holds_it(seed):
+    """An instance serves its client, not only its subscriber. Lettings connected to act are connected by the landlord
+    (`in_use._grantor`), and a lettings act is done in the landlord's name with the cause naming the instance; a request
+    for money made to any adult of an acting household whose account the instance holds is answered by it in that
+    adult's name, within the weekly limit, and one beyond the limit is refused naming the limit."""
+    from townsim.town.acts import positions
+    from townsim.town.obligations import money
+    o, s0 = _opened(seed), in_use_world(seed)
+    for c in o.acting:
+        inst = inst_of(s0, c)
+        held = {cn.system.split(":", 1)[0]: cn for cn in connections.active(s0, inst)}
+        lets = held.get("lets")
+        if lets is not None and lets.scope != "read":
+            assert "landlord" in positions(s0, lets.grantor), (c, lets.grantor)
+            tenant = _tenant_of(s0, c)
+            if tenant is not None:
+                s = in_use_world(seed)
+                use, changed = _ask_of(s, inst, "lettings_set_rent", _payee(s, c))
+                done = tool(s, inst, "lettings_set_rent", use, step="opening: a rent change for the landlord")
+                assert changed(done) and done.cause.startswith(f"op:{inst}/{lets.grantor}:set_rent:"), done.cause
+        acct = held.get("account")
+        if not s0.has("households", c) or acct is None or acct.scope == "read":
+            continue
+        for adult in _people_of(s0, c):
+            for cents, ok in ((100, True), (acct.weekly_cents + 100, False)) if acct.scope == "limit" else ((100, True),):
+                s = in_use_world(seed)
+                asker = _payee(s, c)
+                _free_to_act(s, asker, "someone asks an adult of a client for money")
+                act(s, asker, "request", step="opening: a request for money to an adult of a client",
+                    to=t_name(s, adult), amount=cents / 100, text="For the hedge I cut.")
+                rq = s.all("requests")[-1]
+                assert rq.to == adult and rq.cents == cents
+                done = tool(s, inst, "respond_to_request", {"request_id": seat_ids.display(s, rq.id), "response": "accept"},
+                            expect=ok, step="opening: an assistant answers a request to an adult of its client")
+                if ok:
+                    assert done.cause.startswith(f"op:{inst}/{adult}:answer:"), done.cause
+                    assert s.get("requests", rq.id).status == "accepted"
+                else:
+                    assert f"the weekly limit of {money(acct.weekly_cents)}" in _message_of(done.text), done.text
 
 
 FIRM_GAP = ("left (a seat rule): a request of no money made to the firm's owner is answered through the letters of the "

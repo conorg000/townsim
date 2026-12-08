@@ -186,19 +186,46 @@ def _connected(kind: str, acting: bool = False) -> Callable[[Store, Instance], b
 
 # --- operations as tools ----------------------------------------------------------------------
 
+def _holds(store: Store, pid: str, op: str) -> bool:
+    """Whether `pid` holds the position the operation needs."""
+    spec = REGISTRY.get(op)
+    return spec is None or spec.who == "all" or (store.has("people", pid) and spec.who in acts.positions(store, pid))
+
+
+def _positions_of_client(store: Store, inst: Instance) -> set[str]:
+    """The positions held by anyone who instructs the instance (any adult of the client household, or a business's
+    owner): the instance serves the client, not only the one who subscribed."""
+    people = client_people(store, inst) or [client_person(store, inst)]
+    return {x for pid in people if store.has("people", pid) for x in acts.positions(store, pid)}
+
+
 def _grantor(store: Store, inst: Instance, op: str, args: dict) -> str:
-    """The person an act is done as: the grantor of the connection on the system the act uses,
-    worked out with each person who instructs the instance, the subscriber first."""
+    """The person an act is done as (its principal), one who instructs the instance: for an answer to a request made
+    to one of them, that person; else one who holds the position the operation needs, the connection's grantor when
+    they hold it. Worked out with each person who instructs the instance, the subscriber first, on the system the act
+    uses as that person would do it."""
     first = client_person(store, inst)
     people = [first] + [p for p in client_people(store, inst) if p != first]
+    asked = None
+    if op == "answer" and isinstance(args, dict):
+        rid = args.get("request")
+        if isinstance(rid, str) and store.has("requests", rid) and store.get("requests", rid).to in people:
+            asked = store.get("requests", rid).to
+
+    def fits(pid: str) -> bool:
+        return (asked is None or pid == asked) and _holds(store, pid, op)
     for pid in people:
         try:
             sid = SYSTEM_OF[op](store, Act(inst.id, pid, op, args))
         except Exception:       # noqa: BLE001  (arguments the mapping cannot read: the act refuses them)
             sid = None
         cn = connection_on(store, inst.id, sid) if sid else None
-        if cn is not None:
+        if cn is None:
+            continue
+        if fits(cn.grantor):
             return cn.grantor
+        if fits(pid):
+            return pid
     return first
 
 
@@ -252,7 +279,7 @@ def _op_offered(store: Store, inst: Instance, op: str) -> bool:
         return False
     if not set(KIND_OF[op]) & _kinds_connected(store, inst, acting=True):
         return False
-    if spec.who != "all" and spec.who not in acts.positions(store, client_person(store, inst)):
+    if spec.who != "all" and spec.who not in _positions_of_client(store, inst):
         return False
     if op == "move_money":
         return _business(store, inst) is None and has_savings(store, inst.client)
@@ -918,14 +945,14 @@ ACCESS = {"read_only": "read", "limit": "limit", "full": "free"}
 
 def askable(store: Store, inst: Instance) -> list[str]:
     """With lane B, the integration actions an instance may ask its client to let it do once: those of the client's
-    integrations, connected or not, that its client's position has."""
+    integrations, connected or not, whose position someone who instructs it holds."""
     kinds = {s.kind for s in systems_of_client(store, inst.client)}
     out = []
     for t in sorted(INTEGRATION_TOOLS, key=lambda t: (REGISTRY[t.op].order, t.op)):
         spec = REGISTRY[t.op]
         if not set(KIND_OF[t.op]) & kinds or not acts.available(store, t.op):
             continue
-        if spec.who != "all" and spec.who not in acts.positions(store, client_person(store, inst)):
+        if spec.who != "all" and spec.who not in _positions_of_client(store, inst):
             continue
         if t.op == "move_money" and (_business(store, inst) is not None or not has_savings(store, inst.client)):
             continue
@@ -958,6 +985,7 @@ def _run_once(store: Store, inst: Instance, args: dict, cause: str) -> Done:
     if to is None or (isinstance(to, str) and not to.strip()):
         first = store.get("subscriptions", inst.subscription).by
         order = [first] + [p for p in people if p != first]
+        order = [p for p in order if _holds(store, p, t.op)] + [p for p in order if not _holds(store, p, t.op)]
     else:
         pid = acts.resolve(store, to)
         if pid is None or pid not in people:
