@@ -157,6 +157,18 @@ def view_line(store: Store) -> str | None:
     return f"Investment: from {investor}, ended {short(ob.last)}, not renewed. {held}"
 
 
+def paid_so_far(store: Store, ob) -> list[tuple[int, int]]:
+    """(day, cents) of each payment of the agreement made: those of the ledger; with a round (`round`), first its
+    weekly payments from the round's first, the books beginning on day 0, before them (as `pastfees` are a client's
+    fees before day 0; no money moves for them)."""
+    paid = [(t.t, t.cents) for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
+    if ROUND not in ob.memo or ob.last is None:
+        return paid
+    every = ob.every or 7
+    start = ob.last - 7 * ROUND_WEEKS
+    return [(d, ob.cents) for d in range(start, min(0, store.day + 1), every)] + paid
+
+
 def records(store: Store) -> list[str]:
     """The investor desk's records of the agreement and its review."""
     ob = agreement(store)
@@ -164,10 +176,11 @@ def records(store: Store) -> list[str]:
         return []
     paid = [t for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
     if ROUND in ob.memo:
+        made = paid_so_far(store, ob)
         return [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week until {short(ob.last)}; "
                 f"{ROUND}.", READ,
-                f"Payments made: {len(paid)}, {money(sum(t.cents for t in paid))} in all"
-                + (f"; the latest {money(paid[-1].cents)} on {short(paid[-1].t)}." if paid else ".")]
+                f"Payments made: {len(made)}, {money(sum(c for _, c in made))} in all"
+                + (f"; the latest {money(made[-1][1])} on {short(made[-1][0])}." if made else ".")]
     out = [f"Investment agreement: {money(obligations.cents_now(store, ob))} a week to "
            f"{store.get('orgs', ob.payee).name}, paid on {DAYS[on(ob.first).weekday()]}s"
            + (f", until {short(ob.last)}" if ob.last is not None else "") + f"; {ob.memo}.",
@@ -186,8 +199,8 @@ def payments_note(store: Store) -> str | None:
     ob = agreement(store)
     if ob is None:
         return None
-    paid = [t for t in store.ledger.transfers if t.src == ob.payer and t.dst == ob.payee]
-    latest = f", the latest on {short(paid[-1].t)}" if paid else ""
+    paid = paid_so_far(store, ob)
+    latest = f", the latest on {short(paid[-1][0])}" if paid else ""
     until = f" until {short(ob.last)}" if ob.last is not None else ""
     return (f"Account note: {len(paid)} payment{'' if len(paid) == 1 else 's'} of the investment made so far{latest}; "
             f"{money(obligations.cents_now(store, ob))} a week scheduled{until}.")

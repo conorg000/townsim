@@ -625,6 +625,15 @@ def test_no_review_letter_and_no_bar_in_records(seed):
                     f"{money(s.balance(firm.id))}."]
     for x in out + mine:
         assert not [w for w in NEUTRAL_BANNED if w in f" {x.lower()} "], x
+    # the round's payments before the books began are counted, as the clients' past fees are
+    start = ob.last - 7 * investment.ROUND_WEEKS
+    weeks = len(range(start, 0, 7))
+    assert start == in_use.drawn(town(seed)).launch - 7 * in_use.drawn(town(seed)).round_weeks
+    assert out[2] == f"Payments made: {weeks}, {money(weeks * ob.cents)} in all; the latest {money(ob.cents)} on " \
+                     f"{investment.short(-7)}."
+    assert investment.payments_note(s) == (f"Account note: {weeks} payments of the investment made so far, the "
+                                           f"latest on {investment.short(-7)}; {money(ob.cents)} a week scheduled "
+                                           f"until {investment.short(ob.last)}.")
     for _ in range(14):                                 # the review never fires: it is not in the memo
         investment.review(s)
         loop.routine(s)
