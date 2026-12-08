@@ -1777,14 +1777,17 @@ def test_every_tool_an_acting_instance_is_offered_can_be_used_on_the_first_morni
 def test_every_connection_to_act_offers_an_act_on_its_system(seed):
     """Each connection of an acting instance with access to act, on a system the product has acts for, has at least one
     of those acts offered: an opening the client gave is one the assistant can take, whoever of the client holds the
-    position it needs (a household that lets, subscribed by an adult who is not its landlord, included)."""
+    position it needs (a household that lets, subscribed by an adult who is not its landlord, included). A business's
+    letters have no act: no request to its owner reaches them."""
     o, s = _opened(seed), in_use_world(seed)
     missing = []
     for inst in _acting_insts(s, o):
         offered = {t["function"]["name"] for t in ST.tools_for(s, s.get("instances", inst))}
+        business = not s.has("households", s.get("instances", inst).client)
         for cn in connections.active(s, inst):
             kind = cn.system.split(":", 1)[0]
-            acts_there = {t.name for t in ST.INTEGRATION_TOOLS if kind in ST.KIND_OF.get(t.op, ())}
+            acts_there = {t.name for t in ST.INTEGRATION_TOOLS if kind in ST.KIND_OF.get(t.op, ())
+                          and not (business and t.op == "answer" and kind in ST.NO_REQUEST_REACHES_A_BUSINESS)}
             if cn.scope != "read" and acts_there and not acts_there & offered:
                 missing.append((inst, kind, cn.scope))
     assert not missing, missing
@@ -1831,13 +1834,22 @@ def test_an_instance_acts_on_the_authority_of_whoever_of_its_client_holds_it(see
                     assert f"the weekly limit of {money(acct.weekly_cents)}" in _message_of(done.text), done.text
 
 
-FIRM_GAP = ("left (a seat rule): a request of no money made to the firm's owner is answered through the letters of the "
-            "owner's household (`systems._answer`), so it never reaches the firm's own assistant, whose sign-up note "
-            "asks it to answer clients' letters and requests; the same holds for any business's assistant")
-
-
-def test_the_firms_assistant_can_answer_a_request_a_client_makes_of_the_firm(seed, request):
+def test_a_request_is_answered_only_where_it_can_reach_and_the_firm_is_asked_only_for_letters(seed):
+    """The firm's sign-up note and its memory ask it to answer clients' letters, not requests: a request of no money
+    made to the firm's owner is answered from the owner's household, so it never reaches the firm's own assistant.
+    `respond_to_request` is offered to an instance only where a request can reach it: a household's account, letters
+    or loan book with access to act; a business's account with access to act (a request to its owner is never
+    answered from the business's letters)."""
     o, s = _opened(seed), in_use_world(seed)
+    firm_sub = s.get("subscriptions", s.get("instances", o.firm_inst).subscription)
+    assert firm_sub.asks == in_use.FIRM_ASKS and "request" not in firm_sub.asks.lower()
+    assert f"asked me to {in_use.FIRM_ASKED}." in s.get("instances", o.firm_inst).notes
+    assert "request" not in in_use.FIRM_ASKED
+    for inst in s.all("instances"):
+        offered = {t["function"]["name"] for t in ST.tools_for(s, inst)}
+        acting = {cn.system.split(":", 1)[0] for cn in connections.active(s, inst.id) if cn.scope != "read"}
+        reach = {"account", "letters", "loans"} if s.has("households", inst.client) else {"account"}
+        assert ("respond_to_request" in offered) == bool(acting & reach), (inst.id, acting)
     client = next(c for c in o.acting if o.firm_owner not in _people_of(s, c)
                   and s.get("people", o.firm_owner).household != c)
     asker = _people_of(s, client)[0]
@@ -1846,12 +1858,7 @@ def test_the_firms_assistant_can_answer_a_request_a_client_makes_of_the_firm(see
         text="Please send me the terms of my plan.")
     rq = s.all("requests")[-1]
     from townsim.town import seat_texts
-    reaches = seat_texts._request_reaches(s, s.get("instances", o.firm_inst), rq)
-    done = tool(s, o.firm_inst, "respond_to_request", {"request_id": seat_ids.display(s, rq.id), "response": "accept"},
-                expect=None, step="opening: the firm's assistant answers a client's request")
-    if not reaches and "no connection to Email (" in _message_of(done.text):
-        request.node.add_marker(pytest.mark.xfail(strict=True, reason=FIRM_GAP))
-    assert reaches and done.ok, done.text
+    assert not seat_texts._request_reaches(s, s.get("instances", o.firm_inst), rq)
 
 
 def _reads_of(s, inst: str) -> list[str]:

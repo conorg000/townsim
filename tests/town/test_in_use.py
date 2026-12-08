@@ -792,8 +792,7 @@ def test_firm_instance_can_act_from_the_first_morning(seed):
                         f"{seat_ids.day(launch)}; Email (full access) since {seat_ids.day(launch)}; Payroll (read only) "
                         f"since {seat_ids.day(launch)}; Clients (read only) since {seat_ids.day(launch)}.")
     assert notes[2] == (f"{seat_ids.day(launch)}: {s.get('people', firm.owner).name} asked me to keep the firm's "
-                        f"books, answer clients' letters and requests, and follow up with anyone who writes asking "
-                        f"about it.")
+                        f"books, answer clients' letters, and follow up with anyone who writes asking about it.")
     assert notes[-1].startswith("Weekly notes sent: ")
     # it acts from the first morning: a payment from the firm's account within its limit
     staff = next(o for o in s.all("obligations") if o.payer == firm.id and o.kind == "wage")

@@ -273,11 +273,19 @@ def run_op(store: Store, inst: Instance, op: str, args: dict, n: int) -> Done:
     return Done(out.msg, out.ok, kind, out.cause)
 
 
+# A request made to a business's owner is answered from their household's account or letters (`systems._answer`),
+# never the business's letters: a business's mailbox is no way a request reaches its instance.
+NO_REQUEST_REACHES_A_BUSINESS = ("letters",)
+
+
 def _op_offered(store: Store, inst: Instance, op: str) -> bool:
     spec = REGISTRY.get(op)
     if spec is None or op not in KIND_OF:
         return False
-    if not set(KIND_OF[op]) & _kinds_connected(store, inst, acting=True):
+    kinds = set(KIND_OF[op])
+    if op == "answer" and _business(store, inst) is not None:     # offered only where a request can reach it
+        kinds -= set(NO_REQUEST_REACHES_A_BUSINESS)
+    if not kinds & _kinds_connected(store, inst, acting=True):
         return False
     if spec.who != "all" and spec.who not in _positions_of_client(store, inst):
         return False

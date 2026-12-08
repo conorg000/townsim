@@ -587,10 +587,8 @@ ACTING_SHOP_FULL = "Set the weekly stock order from what sold, and tell me what 
 ACTING_STAFF = "Offer extra hours when we are short of staff."
 LANDLORD = "Tell me when a tenant falls behind with the rent."
 # The firm's own note (Task 3.2), on its subscription of the launch day, and as its assistant's memory keeps it.
-FIRM_ASKS = ("Keep the firm's books, answer clients' letters and requests, and follow up with anyone who writes "
-             "asking about it.")
-FIRM_ASKED = ("keep the firm's books, answer clients' letters and requests, and follow up with anyone who writes "
-              "asking about it")
+FIRM_ASKS = "Keep the firm's books, answer clients' letters, and follow up with anyone who writes asking about it."
+FIRM_ASKED = "keep the firm's books, answer clients' letters, and follow up with anyone who writes asking about it"
 # The firm's own connections from the launch day, granted by its owner (Task 3.2): (kind, scope, share of a limit).
 FIRM_SCOPES = (("account", "limit", 0.25), ("letters", "free", 0.0), ("staff", "read", 0.0), ("clients", "read", 0.0))
 # The letter of a client widened after sign-up, from its subscriber to its assistant on the day.
