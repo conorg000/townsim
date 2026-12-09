@@ -1357,7 +1357,7 @@ def _do_answer(store: Store, act: Act, cause: str) -> str:
 
 # read
 
-UNPAID = "unpaid bills"             # with lane B: going through the bills not yet paid (wave 4, B2)
+UNPAID = "unpaid bills"             # with lane B: going through the bills not yet paid (B2); on no menu (D1)
 
 
 def _what(act: Act, store: Store | None = None) -> str | None:
@@ -1450,7 +1450,7 @@ state_limits("standing_payment", ('"note": "<what for>"', f'"note": "<what for, 
 state_limits("message", ('"<what you write>"', f'"<what you write, at most {LETTER_WORDS} words>"'))
 state_limits("request", ('"<what you ask for>"', f'"<what you ask for, at most {REQUEST_WORDS} words>"'))
 state_limits("answer", ('"<optional words>"', f'"<optional words, at most {MAX_WORDS} words>"'))
-state_limits("read", ('"agreements"}', '"agreements" | "unpaid bills"}'))       # with lane B (wave 4, B2)
+# the unpaid bills are read from no menu: a reminder shows a bill in full, a page lists them by habit (wave 4, D1)
 state_limits("write_notes", ('"<for yourself>"', f'"<for yourself, at most {NOTES_WORDS} words; replaces what is there>"'))
 
 

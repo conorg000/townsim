@@ -83,12 +83,15 @@ def test_refusals_for_a_position_one_lacks_and_for_the_banker_say_the_fact():
         "Not done: you are the banker at Ashcombe Savings Bank; the bank does not lend to its own banker."
 
 
-def test_a_benefit_not_yet_paid_is_described_by_when_it_starts():
-    from townsim.town import jobs
+def test_a_benefit_not_yet_paid_is_described_by_when_it_starts(monkeypatch):
+    from townsim.town import facts, jobs
     s = world()
     pid = next(p.id for p in s.all("people") if jobs.benefit_held(s, p.id))
     ob = s.get("obligations", jobs.benefit_held(s, pid))
     s.set("obligations", ob.id, "routine:t", first=s.day + 4 + (4 - (s.day + 4) % 7) % 7)   # a Friday ahead
+    text = _view(s, pid)                    # wave 4, D4: the past shows it paid, so it is paid, not starting
+    assert "You are paid jobseeker's benefit" in text and "; next paid on " in text and " starts on " not in text
+    monkeypatch.setattr(facts, "last_paid", lambda store: {})       # a benefit never yet paid
     text = _view(s, pid)
     assert "You are paid jobseeker's benefit" not in text
     assert "Your jobseeker's benefit of $230.00 a week from " in text and " starts on " in text

@@ -662,8 +662,8 @@ def client_section(store: Store, pid: str) -> tuple[str, list[str]] | None:
         if lane_b.installed(store):
             from townsim.town import bills, runlog
             lines += runlog.client_lines(store, pid, inst)
-            on_file = bills.on_file_line(store, client)     # bills handed over: counted, not itemised (wave 4, B3)
-            if on_file:
+            on_file = bills.on_file_line(store, client)     # bills handed over: counted, not itemised (wave 4, B3),
+            if on_file and client in bills.deals_with(store, pid):      # for the adult who deals with them (D2)
                 lines.append(on_file)
     return (pr.name.upper(), lines) if lines else None
 

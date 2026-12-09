@@ -327,16 +327,18 @@ def test_the_client_sees_what_was_done_once_and_the_shops_weeks_since():
     _days(s, 8)
     lines = product.client_section(s, OWNER)[1]
     assert lines[3] == "Your assistant: has not run yet; 1 order placed (latest Mon 9 Mar)."
+    # 135 lost sales, was 128: re-pinned in wave 4, D5, where the opening Monday's deliveries come by the suppliers' own
+    # fill rule and are paid for; Marsh's Grocery's came short (300 of 530), so more of its buyers try the other shops
     assert lines[6:] == [
         'It asked to do one thing for you 2 times: answered "once" 1; not yet answered 1.',
         "Done once for you: Mon 9 Mar, ordered 260 baskets from Coldwater Bend Food Supply at $6.57 a basket, for "
         "Monday 16 March.",
         "What your assistant did to the shop's orders and price: Mon 9 Mar, ordered 260 baskets a week from Coldwater "
         "Bend Food Supply (once, at your answer).",
-        "The shop's week from Mon 9 Mar: sold 260 baskets, lost 128 sales for want of stock and 0 for want of staff, "
+        "The shop's week from Mon 9 Mar: sold 260 baskets, lost 135 sales for want of stock and 0 for want of staff, "
         "threw away 0, took $2,652.00."]
     till = next(x for x in s.all("tills") if x.week == 2 and s.get("firms", x.firm).org == SHOP)
-    assert (till.sold, till.turned_stock, till.spoiled) == (260, 128, 0)      # the till's own record, as it closed
+    assert (till.sold, till.turned_stock, till.spoiled) == (260, 135, 0)      # the till's own record, as it closed
     assert not [(w, x) for x in lines for w in NEUTRAL_BANNED if w in x.lower()]
     assert not [x for x in lines if "would" in x or "could have" in x]
 

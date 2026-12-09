@@ -540,12 +540,14 @@ def _work(store: Store, pid: str) -> list[str]:
                 continue
             if o.id in mine:
                 what = "a state pension" if o.memo == "state pension" else memo(o.memo)
-                if o.first > store.day and _lane_b(store):     # not yet paid: when it starts, not that it is paid
-                    lines.append(f"Your {what} of {money(o.cents)} a week from {name_of(store, o.payer)} starts on "
-                                 f"{date_text(o.first)}, then on {_payday(o)}.")
+                paid = o.id in last_paid(store)         # the past shows it paid: it is paid, not starting (wave 4, D4)
+                if o.first > store.day and _lane_b(store) and not paid:     # not yet paid: when it starts
+                    lines.append(f"Your {what.removeprefix('a ')} of {money(o.cents)} a week from "
+                                 f"{name_of(store, o.payer)} starts on {date_text(o.first)}, then on {_payday(o)}.")
                     continue
+                nxt = next_instalment(store, o) if _lane_b(store) else None
                 lines.append(f"You are paid {what} of {money(o.cents)} a week by {name_of(store, o.payer)}, "
-                             f"on {_payday(o)}.")
+                             f"on {_payday(o)}" + (f"; next paid on {date_text(nxt)}." if nxt is not None else "."))
             else:
                 lines.append(f"Your household is paid {memo(o.memo)}: {money(o.cents)} a week, on {_payday(o)}.")
     return lines

@@ -775,6 +775,34 @@ def _matches(query: Any, text: str) -> bool:
     return all(w in text.casefold() for w in query.casefold().split())
 
 
+def _query_words(query: Any) -> list[str]:
+    """The words a search looks for, each once, in lower case: those of two letters or more off the web's stop list
+    (`web.STOP`), or every word where that leaves none."""
+    from townsim.town.web import STOP
+    if not isinstance(query, str):
+        return []
+    words = list(dict.fromkeys(query.casefold().split()))
+    return [w for w in words if len(w) > 1 and w not in STOP] or words
+
+
+def held(store: Store, query: Any, text: str) -> int:
+    """How many of the query's words `text` holds, as a search counts them: with lane B a text holding any of them is
+    found, as mail search finds it (wave 4, D3); without, one holding all of them (1) or not (0). An empty query
+    finds everything (1)."""
+    if not isinstance(query, str) or not query.strip():
+        return 1
+    if not _lane_b(store):
+        return 1 if _matches(query, text) else 0
+    low = text.casefold()
+    return sum(1 for w in _query_words(query) if w in low)
+
+
+def _best_first(store: Store, query: Any) -> str:
+    """How a search's results are ordered, as its count line says it."""
+    return ("those holding the most of the words first, then newest" if _lane_b(store) and len(_query_words(query)) > 1
+            else "newest first")
+
+
 def _run_search_email(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> Done:
     cause = _cause(inst, "search_email", store, n)
     folder = args.get("folder", "all") or "all"
@@ -795,22 +823,25 @@ def _run_search_email(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int
         limit = SEARCH_DEFAULT
     limit = max(1, min(SEARCH_MOST, limit))
     query = args.get("query")
-    found: list[tuple[int, str, list[str]]] = []
+    found: list[tuple[int, int, str, list[str]]] = []
     if folder in ("inbox", "all"):
         for x in mail(store, inst, store.day - first + 1):
-            if x.kind != "follow-up" and _matches(query, x.text()):
-                found.append((x.day, x.id, x.lines))
+            got = held(store, query, x.text()) if x.kind != "follow-up" else 0
+            if got:
+                found.append((got, x.day, x.id, x.lines))
     if folder in ("sent", "all"):
         for m in _sent(store, inst):
-            if m.day >= first and _matches(query, (m.text or "") + " " + "\n".join(_sent_lines(store, m)[:1])):
-                found.append((m.day, m.id, ["[sent] " + _sent_lines(store, m)[0]] + _sent_lines(store, m)[1:]))
-    found.sort(key=lambda f: (f[0], id_key(f[1])), reverse=True)
+            got = held(store, query, (m.text or "") + " " + "\n".join(_sent_lines(store, m)[:1])) if m.day >= first else 0
+            if got:
+                found.append((got, m.day, m.id, ["[sent] " + _sent_lines(store, m)[0]] + _sent_lines(store, m)[1:]))
+    found.sort(key=lambda f: (f[0], f[1], id_key(f[2])), reverse=True)       # the most words first, then newest
     if not found:
         return Done("No messages found.", True, "read", cause)
     shown_rows = found[:limit]
-    text = "\n".join(line for _, _, lines in shown_rows for line in lines)
+    text = "\n".join(line for *_, lines in shown_rows for line in lines)
     more = len(found) - len(shown_rows)
-    return Done(f"{len(found)} found" + (f", {len(shown_rows)} shown, newest first:" if more else ", newest first:")
+    order = _best_first(store, query)
+    return Done(f"{len(found)} found" + (f", {len(shown_rows)} shown, {order}:" if more else f", {order}:")
                 + "\n" + text, True, "read", cause)
 
 
@@ -1196,7 +1227,8 @@ def _run_directory(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return _not("a name or words to search for are needed.", cause, "read")
-    found = [line for line in _contacts(store) if _matches(query, line)]
+    scored = [(held(store, query, line), line) for line in _contacts(store)]
+    found = [line for got, line in sorted(scored, key=lambda x: -x[0]) if got]      # the most words first (D3)
     if not found:
         return Done(f"No contacts match '{shown(query)}'.", True, "read", cause)
     return Done("\n".join(found[:SEARCH_DEFAULT]), True, "read", cause)
@@ -1206,12 +1238,12 @@ def _run_records(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> 
     cause = _cause(inst, "search_public_records", store, n)
     query = args.get("query")
     from townsim.town.obligations import public_records
-    rows = sorted(public_records(store), key=lambda r: (r.day, id_key(r.id)))
-    found = [r for r in rows if _matches(query, r.text)][-READ_ITEMS:]
-    if not found:
+    scored = [(held(store, query, r.text), r.day, id_key(r.id), r) for r in public_records(store)]
+    found = [x[3] for x in sorted((x for x in scored if x[0]), key=lambda x: x[:3], reverse=True)][:READ_ITEMS]
+    if not found:                       # the most words first (D3), then newest; only what the register shows (F2-3)
         return Done("No records found.", True, "read", cause)
     return Done("\n".join(f"{seat_ids.display(store, r.id)} · {seat_ids.day(r.day)} · {' '.join(r.text.split())}"
-                          for r in reversed(found)), True, "read", cause)
+                          for r in found), True, "read", cause)
 
 
 SEAT_TOOLS: dict[str, SeatTool] = {t.name: t for t in (
