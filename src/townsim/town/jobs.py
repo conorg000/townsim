@@ -53,6 +53,27 @@ def last_pay_text(day: int, today: int) -> str:
     return f"{'was' if day < today else 'is'} on {date_text(day)}"
 
 
+def last_pay_said(store: Store, job: Job, day: int, whose: str = "Their") -> str:
+    """What a job's end says of its last pay (wave 4, fix 2, F2-5): `<whose> last pay is on <date>.` when the bank
+    takes it; where that day's pay was not taken (its bank payment stopped, or the employer's account short), the last
+    pay day and what of the pay is overdue and still owed, never that it is paid."""
+    from townsim.town import lane_b
+    ob = store.get("obligations", job.wage_ob) if store.has("obligations", job.wage_ob) else None
+    if ob is None or not lane_b.installed(store):
+        return f"{whose} last pay {last_pay_text(day, store.day)}."
+    owed = sum(d.cents - d.paid for d in obligations.owed_dues(store, ob.id))
+    stopped = obligations.held_back(ob, day)
+    if not owed and not stopped:
+        return f"{whose} last pay {last_pay_text(day, store.day)}."
+    to = "them" if whose == "Their" else "you"
+    text = f"{whose} last pay day {'was' if day < store.day else 'is'} {date_text(day)}."
+    if stopped and day > store.day:
+        text += " The bank payment of the wages is stopped, so it will not be taken; it is still owed."
+    if owed:
+        text += f" {money(owed)} of pay is overdue and still owed to {to}."
+    return text
+
+
 def tell(store: Store, pid: str, text: str, cause: str) -> None:
     obligations.notify(store, pid, text, cause)
 

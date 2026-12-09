@@ -398,6 +398,11 @@ def toward_named(store: Store, act: Act, source: str, payee: str, cents: int, no
     names none of them and fits none alone; (None, []) when at most one could take it, as before; ("", theirs) when it
     names a person whose obligations to them (`theirs`) cannot take it now: it counts toward none."""
     could = obligations.could_take(store, source, payee)
+    ids = {o.id for o in could}
+    could = [o for o in could if o.of not in ids]       # a late fee is paid with its agreement (wave 4, fix 2, F2-4)
+    by_id = [o for o in could if re.search(rf"\b{re.escape(o.id)}\b", note or "")]
+    if len(by_id) == 1:                                 # the note names it, as a letter asks ("naming ob50")
+        return by_id[0].id, []
     named = _named_people(store, act, payee, note)
     theirs = [o for o in store.where("obligations", payer=source) if o.payee == payee and person_of(store, o) in named]
     mine = [o for o in could if person_of(store, o) in named]
@@ -817,6 +822,8 @@ def _tell_stopped(store: Store, ob, actor: str, cause: str) -> None:
     left (a service) is told as leaving is; a standing payment to one's own savings, to no one."""
     from townsim.town import facts
     from townsim.town.acts import savings_of
+    if ob.ends == "service" and ob.status == "stopped":
+        return _tell_firm_left(store, ob, cause)
     if ob.status not in ("breached", "stopped") or ob.ends == "service" or ob.payee == savings_of(ob.payer):
         return
     every = {7: "a week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
@@ -836,6 +843,26 @@ def _tell_stopped(store: Store, ob, actor: str, cause: str) -> None:
     for pid in obligations.people_of(store, ob.payee):
         if pid != actor:
             obligations.notify(store, pid, text, cause)
+
+
+def _tell_firm_left(store: Store, ob, cause: str) -> None:
+    """A fee for a service stopped at the bank (wave 4, fix 2, F2-5): the firm is told in its mail, as its bank tells
+    it of a cancelled payment, that the payer has cancelled it and nothing more will be collected."""
+    from townsim.town.entities import Message
+    bank = next((o for o in store.all("orgs") if o.kind == "bank" and not o.outside), None)
+    firm = store.get("orgs", ob.payee) if store.has("orgs", ob.payee) else None
+    if bank is None or firm is None or not firm.owner:
+        return
+    text = (f"{bank.name}\nCancelled payment · {firm.name}\n\n"
+            f"On {date_text(ob.stopped_on)} {obligations.name_of(store, ob.payer)} cancelled the bank payment of "
+            f"{money(ob.cents)} {_every_said(ob)} to {firm.name} for {memo_shown(ob.memo)} ({ob.id}). Nothing more "
+            f"will be collected from their account under it.")
+    store.add("messages", Message(store.new_id("msg", cause), store.day, bank.id, firm.owner, text, org=firm.id),
+              cause)
+
+
+def _every_said(ob) -> str:
+    return {7: "a week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
 
 
 # message

@@ -310,14 +310,16 @@ def standing_rows(store: Store, account: str) -> list[str]:
     """Each standing payment and agreement in force (active: one stopped is no longer the bank's to take, I4) that
     `account` pays or is paid, as a bank lists them: what it is, its sum and how often, the other side, and the day of
     its next payment (or since when it is overdue). Card spending is not one: its weeks are in the lines (M5)."""
-    mine = [ob for ob in store.all("obligations") if account in (ob.payer, ob.payee) and ob.status == "active"
-            and ob.payee != CARD]
+    mine = [ob for ob in store.all("obligations") if account in (ob.payer, ob.payee) and ob.payee != CARD
+            and (ob.status == "active" or ob.status == "breached" and ob.resumes_on >= 0)]     # one set up again, from its day (fix 2, F2-2)
     rows = []
     for ob in [o for o in mine if o.payer == account] + [o for o in mine if o.payer != account]:
         nxt = next_due(store, ob)
         if nxt is None:
             continue
         when = f"overdue since {date_text(nxt[0])}" if nxt[1] else f"next {date_text(nxt[0])}"
+        if ob.status != "active":
+            when = f"taken from {date_text(ob.resumes_on)}"
         how = "once" if ob.every == 0 else {1: "every day", 7: "every week", 28: "every 4 weeks"}.get(
             ob.every, f"every {ob.every} days")
         party = f"to {name_of(store, ob.payee)}" if ob.payer == account else f"from {name_of(store, ob.payer)}"

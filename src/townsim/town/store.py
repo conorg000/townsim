@@ -89,8 +89,8 @@ def _copy_list(value: Any) -> Any:
 
 # Fields added to a kind of row after stores were pinned, left out of the state while empty, so that a store none of
 # whose rows has one keeps its hash: a connection's `asks` (wave 2, B); an obligation's `resumes_on` (wave 4, fix 1).
-EMPTY_LEFT_OUT = {"connections": ("asks",), "obligations": ("resumes_on",)}
-_EMPTY = {"resumes_on": -1}
+EMPTY_LEFT_OUT = {"connections": ("asks",), "obligations": ("resumes_on", "of", "behind")}
+_EMPTY = {"resumes_on": -1, "behind": -1}
 
 
 def _row(table: str, obj: Any) -> dict:

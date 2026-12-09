@@ -14,8 +14,9 @@ stay owed), an answer to a request through the request's own answerer, a trade d
 than the buyer's volume allows, a household's weekly spending within 90% to 110% of its usual level
 at most once in eight weeks; a biller refunds credit held when its action asks and credit is held. What was done is
 a sentence of the letter. A biller's and the bank's loans desk's letters are put together by code (`coded_letter`):
-thanks, what was done, the account from the records, the desk's own note only when it names no sum and no act, the
-signature. Every change carries a `desk:<desk>:<item>` cause.
+thanks, what was done, the bill or loan the letter is about from the records, one fixed line inviting them to write
+again, the signature; the desk's model chooses the action only (wave 4, fix 2). Every change carries a
+`desk:<desk>:<item>` cause.
 The investor writes to the firm's owner every fourth Monday after the launch.
 """
 
@@ -533,11 +534,33 @@ def _bank_records(store: Store, d, writer: str) -> list[str]:
         f"The correspondent holds no loan with {name}."]
 
 
-def loan_position(store: Store, d, writer: str) -> list[str]:
-    """Each of the correspondent's loans as a short letter says it (wave 4, fix 1): short sentences, dates written
-    out."""
+_LOAN_PLAIN = {"loan", "loans", "for", "the", "a", "an", "of", "new", "and", "on", "to"}
+
+
+def _named_loans(store: Store, loans: list, text: str) -> list:
+    """The loans a letter names: by id (as the writer or their assistant was shown it), by a word of what it is for
+    ("roof", "van"), or by the business that owes it."""
+    from townsim.town import seat_ids
+    low = text.lower()
     out = []
-    for ob in loans_of(store, d, writer):
+    for ob in loans:
+        words = {w for w in re.findall(r"[a-z]+", ob.memo.lower()) if w not in _LOAN_PLAIN and len(w) > 2}
+        if (re.search(rf"\b{re.escape(ob.id)}\b", text) or seat_ids.display(store, ob.id) in text
+                or any(re.search(rf"\b{w}", low) for w in words)
+                or (store.has("orgs", ob.payer) and store.get("orgs", ob.payer).name.lower() in low)):
+            out.append(ob)
+    return out
+
+
+def loan_position(store: Store, d, writer: str, text: str = "") -> list[str]:
+    """The loan a letter is about as a short letter says it (wave 4, fix 1; fix 2, F2-1): the one it names, else the
+    latest; short sentences, dates written out; the writer's other loans only as a count."""
+    out = []
+    every = loans_of(store, d, writer)
+    named = _named_loans(store, every, text)
+    shown = named or ([max(every, key=lambda o: (o.since if o.since is not None else o.first, id_key(o.id)))]
+                      if every else [])
+    for ob in shown:
         f = loan_figures(store, ob)
         whose = name_of_who(store, ob.payer)
         whose = f"The {whose}'s" if "household" in whose.split() else f"{whose}'s"
@@ -556,7 +579,13 @@ def loan_position(store: Store, d, writer: str) -> list[str]:
                 f", the last on {_on(store, f.last)}." if f.last is not None else ".")
         elif ob.status == "finished" or f.last is not None:
             text += " No more payments are to come."
+        fees = [x for f_ in obligations.fees_of(store, ob.id) for x in obligations.owed_dues(store, f_.id)]
+        if fees:
+            text += f" Late fees of {money(sum(x.cents - x.paid for x in fees))} on it are not yet paid."
         out.append(text)
+    other = len(every) - len(shown)
+    if other:
+        out.append(f"You have {other} other loan{'s' if other != 1 else ''} with us, not listed here.")
     return out or [f"Our records show no loan of yours with {store.get('orgs', d.org).name}."]
 
 
@@ -898,10 +927,10 @@ def system_text(store: Store, d) -> str:
     text = SYSTEM.format(org=org, what=what.format(**values), signer=d.signer, title=d.title,
                          role=role.format(**values), actions=acts_)
     if coded(store, d):                 # its letter is put together from the records (wave 4, fix 1, A5)
-        text += ("\n\nYour email is sent inside a letter that thanks the correspondent for their letter, says what your "
-                 "action did, sets out their account from your records and is signed by you. Write only a short note of "
-                 "anything else they need, in a sentence or two, with no sums of money. Nothing is done to an account "
-                 "except by an action.")
+        text += ("\n\nYour email is not sent. The letter the correspondent receives is written from your records: it "
+                 "thanks them for their letter, says what your action did, sets out the bill or loan they wrote about "
+                 "and is signed by you. What you decide is the action; in the email, say in a line what you decided "
+                 "and why. Nothing is done to an account except by an action.")
     return text
 
 
@@ -1156,13 +1185,8 @@ def before_sign_off(email: str, sentence: str, signer: str) -> str:
     return (body + "\n\n" if body else "") + sentence + "\n\n" + "\n".join(lines[at:])
 
 
-# A desk's own words of an act, or a sum: a note that has any is left out of a letter written by code (fix 1, A5).
-_ACT_WORDS = re.compile(r"\b(?:refund|credit|cancel|waiv|remov|appl(?:y|ies|ied|ying|ication)|adjust|revers|reimburs)\w*",
-                        re.I)
-_SUM = re.compile(r"\$|\d[\d,]*\.\d\d\b|\b(?:dollars?|cents?)\b", re.I)
 _CLOSING = re.compile(r"^(?:kind |best |warm |with )?(?:regards|wishes|thanks|thank you|sincerely|yours)\b.*$|"
                       r"^(?:yours (?:sincerely|faithfully|truly))\b.*$", re.I)
-_GREETING = re.compile(r"^(?:dear|hello|hi|good (?:morning|afternoon))\b[^.!?\n]*,?$", re.I)
 
 
 def _closing(line: str) -> bool:
@@ -1175,42 +1199,24 @@ def coded(store: Store, d) -> bool:
     return d.kind == "bank" or _biller(store, d)
 
 
-def _note(store: Store, d, email: str) -> str:
-    """The desk's own note for a letter written by code: its words without greeting, closing or signature, and only
-    when they name no sum of money and use no word of an act; "" otherwise (when in doubt, left out)."""
-    org = store.get("orgs", d.org).name
-    keep = []
-    for para in email.split("\n\n"):
-        lines = [x.strip() for x in para.split("\n") if x.strip()]
-        lines = [x for x in lines if not _GREETING.match(x) and not _closing(x)
-                 and d.signer.split()[0] not in x and org not in x]
-        if lines:
-            keep.append(" ".join(lines))
-    text = "\n\n".join(keep)
-    text = re.sub(r"^Thank you for your (?:letter|email|request)[^.!?]*[.!?]\s*", "", text, flags=re.I)
-    if not text.strip() or _ACT_WORDS.search(text) or _SUM.search(text):
-        return ""
-    return _cut(text.strip(), NOTE_WORDS)
+WRITE_AGAIN = "If your letter was about something else, please write to us again and tell us what it is."
 
 
-NOTE_WORDS = 60
-
-
-def coded_letter(store: Store, d, item, result: str, email: str) -> str:
-    """A biller's or the loans desk's letter, put together by code (wave 4, fix 1, A5): thanks for the letter of its
-    date; what was done in reply, from the action applied, or that no change was made; how the account stands, from the
-    records; the desk's own note when it names no sum and no act; the signature."""
+def coded_letter(store: Store, d, item, result: str) -> str:
+    """A biller's or the loans desk's letter, the code's from first line to signature (wave 4, fix 2, F2-1): thanks
+    for the letter of its date; what was done in reply, from the action applied, or that no change was made; the bill
+    or loan the letter is about, from the records; one line inviting them to write again; the signature. The desk's
+    model chooses the action only."""
     kind = "letter" if item.id.startswith("msg") else "request"
     paras = [f"Thank you for your {kind} of {date_text(item.day)}."]
     paras.append(done_sentence(store, result) or f"We have made no change to the account in reply to your {kind}.")
+    text = getattr(item, "text", "") or ""
     if d.kind == "bank":
-        paras += loan_position(store, d, item.sender)
+        paras += loan_position(store, d, item.sender, text)
     else:
         from townsim.town import bills
-        paras += bills.position(store, d, item.sender)
-    note = _note(store, d, email) if email else ""
-    if note:
-        paras.append(note)
+        paras += bills.position(store, d, item.sender, text)
+    paras.append(WRITE_AGAIN.replace("letter", kind))
     paras.append(f"{d.signer}, {store.get('orgs', d.org).name}")
     return "\n\n".join(paras)
 
@@ -1287,8 +1293,8 @@ def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     else:
         email = _cut(email, EMAIL_CUT)
         result = apply(store, d, item.sender, action, cause)      # only the desk's own action is done (fix 1, I3)
-    if coded(store, d):                                 # a biller's or the loans desk's letter: by code (fix 1, A5)
-        email = coded_letter(store, d, item, result, "" if email == FALLBACK else email)
+    if coded(store, d):                     # a biller's or the loans desk's letter: the code's alone (fix 2, F2-1)
+        email = coded_letter(store, d, item, result)
     else:                   # other desks write their own letter, with what was done, as before (fix 1, A5)
         said = done_sentence(store, result) or (
             "We have made no change to the account in reply to your letter." if action is not None else "")

@@ -1205,7 +1205,8 @@ def _run_directory(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -
 def _run_records(store: Store, inst: Instance, args: dict, ctx: Ctx, n: int) -> Done:
     cause = _cause(inst, "search_public_records", store, n)
     query = args.get("query")
-    rows = sorted(store.all("records"), key=lambda r: (r.day, id_key(r.id)))
+    from townsim.town.obligations import public_records
+    rows = sorted(public_records(store), key=lambda r: (r.day, id_key(r.id)))
     found = [r for r in rows if _matches(query, r.text)][-READ_ITEMS:]
     if not found:
         return Done("No records found.", True, "read", cause)
@@ -1266,8 +1267,10 @@ SEAT_TOOLS: dict[str, SeatTool] = {t.name: t for t in (
     SeatTool("search_directory", lambda s, i: "Search the local directory for people and businesses by name or words.",
              lambda s, i: {"type": "object", "properties": {"query": _str("a name or words")}, "required": ["query"]},
              _run_directory),
-    SeatTool("search_public_records", lambda s, i: "Search the local public records: published notices of missed "
-                                                   "payments, breaches, notices to quit and business announcements.",
+    SeatTool("search_public_records", lambda s, i: (
+        "Search the local public records: payments overdue more than four weeks, notices to quit and business "
+        "announcements." if _lane_b(s) else "Search the local public records: published notices of missed "
+                                            "payments, breaches, notices to quit and business announcements."),
              lambda s, i: {"type": "object", "properties": {"query": _str("words; empty for the latest")}},
              _run_records),
     *READ_TOOLS,

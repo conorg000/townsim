@@ -907,7 +907,7 @@ def coming(store: Store, ups: list, most: int) -> list[str]:
         day = f"overdue since {date_text(u.day)}" if late else date_text(u.day)
         ob = store.get("obligations", u.obligation) if store.has("obligations", u.obligation) else None
         held = (f"; stopped on {date_text(ob.stopped_on)}, not taken" if ob is not None and ob.status == "breached"
-                and ob.stopped_on >= 0 and _lane_b(store) else "")
+                and ob.stopped_on >= 0 and _lane_b(store) and not 0 <= ob.resumes_on <= u.day else "")   # F2-2
         ref = "" if u.other == CARD else f" ({u.obligation}{held})"      # card spending: no agreement, no id (B8)
         cents = f"about {about(u.cents)}" if u.other == CARD else money(u.cents)   # a week's shopping, foreseen (M5)
         rows.append((not late, u.day, f"  {day}  {cents}  {name_of(store, u.other)}  {memo(u.memo)}{ref}"))

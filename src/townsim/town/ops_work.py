@@ -187,9 +187,10 @@ def _owner_of(store: Store, org: str) -> list[str]:
 
 def _left(store: Store, job: Job, last: int, cause: str) -> str:
     """End `job` with its last pay on `last` and tell its owner; return what they are told."""
+    said = jobs.last_pay_said(store, job, last)
     jobs.finish(store, job.id, last, cause)
     name = store.get("people", job.person).name
-    text = f"{name} has left {_org_name(store, job.org)}. Their last pay {jobs.last_pay_text(last, store.day)}."
+    text = f"{name} has left {_org_name(store, job.org)}. {said}"
     for owner in _owner_of(store, job.org):
         if owner != job.person:
             jobs.tell(store, owner, text, cause)
@@ -457,8 +458,9 @@ def _check_quit(store: Store, act: Act) -> str | None:
 def _do_quit(store: Store, act: Act, cause: str) -> str:
     job, _ = _quitting(store, act)
     last = jobs.last_friday(store.day)
+    said = jobs.last_pay_said(store, job, last, "Your")
     _left(store, job, last, cause)
-    return f"You have left {_org_name(store, job.org)}. Your last pay {jobs.last_pay_text(last, store.day)}."
+    return f"You have left {_org_name(store, job.org)}. {said}"
 
 
 # dismiss
@@ -480,14 +482,14 @@ def _do_dismiss(store: Store, act: Act, cause: str) -> str:
     job = _job_with(store, who, act.principal)
     last = jobs.last_friday(store.day)
     org = _org_name(store, job.org)
-    paid = jobs.last_pay_text(last, store.day)
-    text = f"{org} has ended your job. Your last pay {paid}."
+    text = f"{org} has ended your job. {jobs.last_pay_said(store, job, last, 'Your')}"
     note = core._note(act.args.get("text"))
     if note:
         text += f" {actor_name(store, act.actor)} wrote: {quoted(note)}"
     jobs.tell(store, who, text, cause)          # told first; then what follows from the end
+    said = jobs.last_pay_said(store, job, last)
     jobs.finish(store, job.id, last, cause)
-    return f"{store.get('people', who).name} has left {org}. Their last pay {paid}."
+    return f"{store.get('people', who).name} has left {org}. {said}"
 
 
 # set_staff_pay

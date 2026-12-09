@@ -448,12 +448,14 @@ def _read_choices(store: Store, inst: Instance) -> list[str]:
         out.append("lets")
     if "loans" in kinds:
         out.append("loan book")
-    register = ["register"] if any(r.kind != "launch" for r in store.all("records")) else []
+    from townsim.town.obligations import public_records
+    register = ["register"] if any(r.kind != "launch" for r in public_records(store)) else []
     return out + ["letters to and from you", "file", "directory"] + register + ["page", "terms"]
 
 
 def _and_register(store: Store) -> str:
-    return " and register" if any(r.kind != "launch" for r in store.all("records")) else ""
+    from townsim.town.obligations import public_records
+    return " and register" if any(r.kind != "launch" for r in public_records(store)) else ""
 
 
 def _P(store: Store) -> str:

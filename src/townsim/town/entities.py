@@ -180,6 +180,8 @@ class Obligation:
     party: str = ""            # an agreement: the person who agreed to what `made_by` proposed
     since: int | None = None   # the day it began, when that was before `first` (one set up with the place)
     resumes_on: int = -1       # its payment stopped and set up again: the day the bank takes it again from, or -1
+    of: str = ""               # a late fee with lane B: the agreement it was charged on (wave 4, fix 2, F2-4)
+    behind: int = -1           # with lane B: the day it first fell behind, while anything on it is overdue, or -1
 
 
 @dataclass

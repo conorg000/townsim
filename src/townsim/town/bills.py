@@ -726,15 +726,21 @@ ARREARS_SHOWN = 3                        # the overdue instalments a letter list
 
 def arrears_letters(store: Store, cause: str) -> None:
     """An organisation owed under an agreement (the bank for a loan, the agent for rent) writes to the one who owes it
-    when an instalment has been overdue 7 days and every 14 days after while anything is (wave 4, A2 corrected), from
-    its records, as its reminders are written; it charges nothing the engine does not already charge."""
+    when it has been behind 7 days and every 14 days after while anything on it is overdue, counted from the day it
+    first fell behind (wave 4, A2 corrected; fix 2, F2-4), from its records, as its reminders are written: what is
+    overdue, the late fees charged and paid, and one line saying what to pay and how."""
     for ob in store.all("obligations"):
-        if ob.kind not in ARREARS_KINDS or ob.penalty or not store.has("orgs", ob.payee):
+        if ob.kind not in ARREARS_KINDS or ob.penalty or not store.has("orgs", ob.payee) or ob.behind < 0:
             continue
         late = sorted(obligations.owed_dues(store, ob.id), key=lambda d: d.day)
-        age = store.day - late[0].day if late else -1
-        if age >= ARREARS_FIRST and (age - ARREARS_FIRST) % ARREARS_EVERY == 0:
+        age = store.day - ob.behind
+        if late and age >= ARREARS_FIRST and (age - ARREARS_FIRST) % ARREARS_EVERY == 0:
             _arrears_letter(store, ob, late, cause)
+
+
+def _days_said(days: list[int]) -> str:
+    said = [date_text(d) for d in days]
+    return said[0] if len(said) == 1 else ", ".join(said[:-1]) + f" and {said[-1]}"
 
 
 def _arrears_letter(store: Store, ob, late: list, cause: str) -> None:
@@ -742,36 +748,42 @@ def _arrears_letter(store: Store, ob, late: list, cause: str) -> None:
     what = shown(ob.memo)
     who = obligations.name_of(store, ob.payer)
     street = _street(store, ob.payer)
-    lines = [_org_name(store, ob.payee), f"{what[:1].upper()}{what[1:]} ({ob.id}) · {who}" + (f", {street}" if street else ""),
+    org = _org_name(store, ob.payee)
+    lines = [org, f"{what[:1].upper()}{what[1:]} ({ob.id}) · {who}" + (f", {street}" if street else ""),
              f"Overdue payments on your {what}", ""]
     owed = sum(d.cents - d.paid for d in late)
-    listed = [f"{money(d.cents - d.paid)} due on {date_text(d.day)}" for d in late[-ARREARS_SHOWN:]]
-    earlier = len(late) - len(listed)
+    sums = {d.cents - d.paid for d in late}
+    each = f" of {money(sums.pop())}" if len(sums) == 1 else ""
     if len(late) == 1:
-        lines.append(f"The payment of {listed[0].replace(' due on ', ', due on ')}, has not been paid.")
+        lines.append(f"The payment of {money(owed)} due on {date_text(late[0].day)} has not been paid.")
+    elif len(late) <= ARREARS_SHOWN:
+        lines.append(f"{len(late)} payments{each} have not been paid, {money(owed)} in all, due on "
+                     f"{_days_said([d.day for d in late])}.")
     else:
-        lines.append(f"{len(late)} payments have not been paid: " + (f"{earlier} earlier, then " if earlier else "")
-                     + ", ".join(listed) + ".")
-    fees = [o for o in store.where("obligations", payer=ob.payer) if o.penalty and o.payee == ob.payee
-            and o.memo.startswith(f"{obligations.FEE_ON}{ob.memo} due ")]
-    fee = sum(d.cents - d.paid for o in fees for d in obligations.owed_dues(store, o.id))
-    if fee:
-        lines.append(f"Late fees of {money(fee)} added to them are also owed." if len(fees) > 1 else
-                     f"A late fee of {money(fee)} added to it is also owed.")
+        lines.append(f"{len(late)} payments{each} have not been paid, {money(owed)} in all, the first due on "
+                     f"{date_text(late[0].day)} and the latest on {date_text(late[-1].day)}.")
     if ob.status == "breached" and ob.stopped_on >= 0:
         lines.append(f"The bank payment for it was stopped on {date_text(ob.stopped_on)}, so it is no longer taken "
                      f"from your account; each payment is still owed on its day.")
+    fees = [f for f in obligations.fees_of(store, ob.id) if f.made_on >= ob.behind]
+    charged = sum(d.cents for f in fees for d in store.where("dues", obligation=f.id))
+    paid = sum(d.paid for f in fees for d in store.where("dues", obligation=f.id))
+    if charged:
+        lines.append(f"Late fees charged since it fell behind on {date_text(ob.behind)}: {money(charged)}"
+                     + (f", of which {money(paid)} has been paid." if paid else ", not yet paid."))
     nxt = obligations.next_instalment(store, ob)
     if nxt is not None and ob.status in obligations.SCHEDULED:
         lines.append(f"The next payment, {money(obligations.left_on(store, ob, nxt))}, falls due on {date_text(nxt)}.")
-    lines += [f"Amount now overdue: {money(owed)}" + (f", and the late {'fees' if len(fees) > 1 else 'fee'}" if fee else ""),
-              "", f"To pay, make a payment to {_org_name(store, ob.payee)} for {money(owed)} and name {ob.id}.",
+    total = owed + charged - paid
+    lines += ["", f"To pay, make one payment to {org} of {money(total)} naming {ob.id}"
+              + ("; it is counted toward the oldest payment first, then the late fees." if charged > paid else "."),
               PAID_ALREADY.replace("reminder", "letter")]
     to = holder(store, ob.payer)
     if not to:
         return
-    org = ob.payer if _business(store, ob.payer) else ""
-    store.add("messages", Message(store.new_id("msg", cause), store.day, ob.payee, to, "\n".join(lines), org=org), cause)
+    org_id = ob.payer if _business(store, ob.payer) else ""
+    store.add("messages", Message(store.new_id("msg", cause), store.day, ob.payee, to, "\n".join(lines), org=org_id),
+              cause)
 
 
 def _remind(store: Store, b: Bill, cause: str, first: bool) -> None:
@@ -1217,7 +1229,7 @@ def _account(store: Store, account: str) -> str:
     return f"{obligations.name_of(store, account)} account"
 
 
-LETTER_BILLS = 3                        # bills a letter's account position gives; earlier ones are counted (fix 1)
+LETTER_BILLS = 3                        # payments a desk's records list; earlier ones are counted (fix 1, M5)
 
 
 def _when(store: Store, day: int) -> str:
@@ -1230,65 +1242,70 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def position(store: Store, d, writer: str) -> list[str]:
-    """How the correspondent's accounts with the biller stand, as a short letter says it (wave 4, fix 1, A5): one
-    paragraph an account, short sentences in date order, dates written out; the last three bills, the payments,
-    credit and refunds that touch them, a count of earlier bills, then what is owed and the credit held now."""
-    out = []
-    for bg in [bg for bg in _writer_billings(store, d.org, writer) if bg.biller == d.org]:
-        every = [b for b in store.all("bills") if b.billing == bg.id]
-        shown = every[-LETTER_BILLS:]
-        since = min((b.issued for b in shown), default=store.day + 1)
-        refs = {b.ref for b in shown}
-        events: list[tuple[int, int, str]] = []
-        paid_refs = set()
-        credited = any(b.credit for b in shown)
-        for r in received(store, bg):       # those that bear on the bills shown
-            if not (r.ref in refs or (r.credit and credited) or (not r.ref and r.day >= since)):
-                continue
-            paid_refs.add(r.ref)
-            by = r.by or f"the {_account(store, r.src)}"
-            what = (f"On {_when(store, r.day)} {by} paid {money(r.cents)}" + (f", quoting {r.ref}." if r.ref else "."))
-            if r.credit == r.cents:
-                what += " Nothing was owed then, so it was held as credit."
-            elif r.credit:
-                what += f" {money(r.credit)} of it was more than was owed and was held as credit."
-            events.append((r.day, 0, what))     # a day's payments, then the bills issued that day
-        for b in shown:
-            what = f"On {_when(store, b.issued)} we issued bill {b.ref} for {b.what}, {money(b.cents)}, due {_when(store, b.due)}."
-            if b.credit:
-                left = b.cents - b.credit
-                what += (f" {money(b.credit)} of credit held on the account was taken off it, "
-                         + ("so nothing was left to pay." if left <= 0 else f"leaving {money(left)} to pay."))
-            if b.status == "cancelled":
-                what += " It was cancelled."
-            events.append((b.issued, 1, what))
-            if b.fee:
-                events.append((b.due + REMIND, 2, f"On {_when(store, b.due + REMIND)} a late fee of {money(b.fee)} "
-                                                  f"was added to {b.ref}."))
-            if b.status == "paid" and b.paid and b.ref not in paid_refs and b.paid_on >= 0:
-                events.append((b.paid_on, 1, f"{b.ref} was paid on {_when(store, b.paid_on)}."))
-        for day, cents in refunds(store, bg):
-            if day >= since:
-                events.append((day, 3, f"On {_when(store, day)} we refunded {money(cents)} of credit to the "
-                                       f"{_account(store, bg.account)}."))
-        holder = obligations.name_of(store, bg.account)
-        head = f"Account {bg.number} is in the name of {'the ' if 'household' in holder.split() else ''}{holder}."
-        earlier = len(every) - len(shown)
-        if earlier:
-            head += f" {_plural(earlier, 'earlier bill')} {'is' if earlier == 1 else 'are'} not listed here."
-        sentences = [head] + [x for _, _, x in sorted(events, key=lambda e: (e[0], e[1]))]
-        due = [b for b in every if b.status == "open" and owed(b)]
-        if due:
-            sentences += [f"{money(owed(b))} is owed on {b.ref} now, due {_when(store, b.due)}." if b.due >= store.day
-                          else f"{money(owed(b))} is owed on {b.ref} now; it was due on {_when(store, b.due)}."
-                          for b in due]
-        else:
-            sentences.append("Nothing is owed on the account now.")
-        if bg.credit:
-            sentences.append(f"The account holds {money(bg.credit)} of credit.")
-        out.append(" ".join(sentences))
-    return out or [f"Our records show no account of yours with {_org_name(store, d.org)}."]
+def position(store: Store, d, writer: str, text: str = "") -> list[str]:
+    """The bill a letter is about, as a short letter answers it (wave 4, fix 2, F2-1): the one the writer names, else
+    the latest; when it was issued, for what and how much, credit taken off it, a late fee, each payment quoting it
+    and credit held from it, refunds since, what is owed on it now; other bills only as a count, and anything else
+    owed and the credit the account holds."""
+    rows = [bg for bg in _writer_billings(store, d.org, writer) if bg.biller == d.org]
+    every = [b for b in store.all("bills") if b.billing in {bg.id for bg in rows}]
+    if not every:
+        return [f"Our records show no bill of yours from {_org_name(store, d.org)}."] if rows else \
+            [f"Our records show no account of yours with {_org_name(store, d.org)}."]
+    named = [b for b in every if re.search(rf"\b{re.escape(b.ref)}\b", text)]
+    b = named[-1] if named else max(every, key=lambda x: (x.issued, id_key(x.id)))
+    bg = next(x for x in rows if x.id == b.billing)
+    holder_name = obligations.name_of(store, bg.account)
+    said = [f"Account {bg.number} is in the name of {'the ' if 'household' in holder_name.split() else ''}"
+            f"{holder_name}.",
+            f"Bill {b.ref}, for {b.what}, was issued on {_when(store, b.issued)}: {money(b.cents)}, due "
+            f"{_when(store, b.due)}."]
+    if b.credit:
+        left = b.cents - b.credit
+        said.append(f"{money(b.credit)} of credit held on the account was taken off it, "
+                    + ("so nothing was left to pay." if left <= 0 else f"leaving {money(left)} to pay."))
+    if b.status == "cancelled":
+        said.append("It was cancelled.")
+    events: list[tuple[int, int, str]] = []
+    if b.fee:
+        events.append((b.due + REMIND, 1, f"A late fee of {money(b.fee)} was added to it on "
+                                          f"{_when(store, b.due + REMIND)}."))
+    quoted_it = False
+    for r in received(store, bg):
+        if r.ref != b.ref:
+            continue
+        quoted_it = True
+        by = r.by or f"the {_account(store, r.src)}"
+        what = f"{by[:1].upper()}{by[1:]} paid {money(r.cents)} on {_when(store, r.day)}, quoting it."
+        if r.credit == r.cents:
+            what += " Nothing was owed on it then, so that was held as credit."
+        elif r.credit:
+            what += f" {money(r.credit)} of it was more than was owed and was held as credit."
+        events.append((r.day, 0, what))
+    if b.status == "paid" and b.paid and not quoted_it and b.paid_on >= 0:
+        events.append((b.paid_on, 0, f"It was paid on {_when(store, b.paid_on)}."))
+    for day, cents in refunds(store, bg):
+        if day >= b.issued:
+            events.append((day, 2, f"On {_when(store, day)} we refunded {money(cents)} of credit to the "
+                                   f"{_account(store, bg.account)}."))
+    said += [x for _, _, x in sorted(events, key=lambda e: (e[0], e[1]))]
+    if b.status == "open" and owed(b):
+        said.append(f"{money(owed(b))} is owed on it now, due {_when(store, b.due)}." if b.due >= store.day else
+                    f"{money(owed(b))} is owed on it now; it was due on {_when(store, b.due)}.")
+    elif b.status != "cancelled":
+        said.append("Nothing is owed on it now.")
+    others = [x for x in every if x.id != b.id]
+    earlier = [x for x in others if (x.issued, id_key(x.id)) < (b.issued, id_key(b.id))]
+    if earlier:
+        said.append(f"{_plural(len(earlier), 'earlier bill')} {'is' if len(earlier) == 1 else 'are'} not listed here.")
+    also = [x for x in others if x.status == "open" and owed(x)]
+    if also:
+        said.append(" ".join(f"{money(owed(x))} is also owed on {x.ref}, due {_when(store, x.due)}." for x in also))
+    credit = sum(x.credit for x in rows)
+    if credit:
+        said.append(f"The account holds {money(credit)} of credit, which is taken off the next bill unless you ask "
+                    f"for it back.")
+    return [" ".join(said)]
 
 
 def refund_credit(store: Store, d, writer: str, action: dict, cause: str) -> str:

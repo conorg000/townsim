@@ -360,8 +360,23 @@ def notify(store: Store, pid: str, text: str, cause: str) -> list[str]:
 ON_TELL: list = []
 
 
-def _tell(store: Store, account: str, text: str, cause: str) -> None:
-    for person in people_of(store, account):
+def _lane_b(store: Store) -> bool:
+    from townsim.town import lane_b
+    return lane_b.installed(store)
+
+
+def bills_adult(store: Store, account: str) -> list[str]:
+    """Who is told of a payment not taken: with lane B, the one adult who deals with the bills (a business's
+    owner), as a bank writes to one account holder (wave 4, fix 2, F2-4); else all its people."""
+    if not _lane_b(store) or not store.has("households", account):
+        return people_of(store, account)
+    from townsim.town.bills import holder
+    who = holder(store, account)
+    return [who] if who else people_of(store, account)
+
+
+def _tell(store: Store, account: str, text: str, cause: str, to: list[str] | None = None) -> None:
+    for person in people_of(store, account) if to is None else to:
         ids = notify(store, person, text, cause)
         for hook in ON_TELL:
             hook(store, account, ids, cause)
@@ -398,9 +413,92 @@ def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+FEE_EVERY = 28                          # with lane B: one late fee per agreement every four weeks it is behind
+FEE_SHARE, FEE_LEAST, FEE_MOST = 10, 500, 2500      # 10% of what is then overdue, $5 to $25
+
+
+def fees_of(store: Store, ob_id: str) -> list[Obligation]:
+    """The late fees charged on `ob_id` with lane B, in id order."""
+    return store.where("obligations", of=ob_id)
+
+
+def fee_cents(overdue: int) -> int:
+    return min(FEE_MOST, max(FEE_LEAST, overdue * FEE_SHARE // 100))
+
+
+def in_default(store: Store, ob_id: str) -> bool:
+    """Whether something on `ob_id` has been overdue `DEFAULT_AFTER_DAYS` or more."""
+    return any(store.day - d.day >= DEFAULT_AFTER_DAYS for d in owed_dues(store, ob_id))
+
+
+def public_records(store: Store) -> list[Record]:
+    """The public register as anyone reads it: with lane B a default is there only while the agreement is in default;
+    once its arrears are paid, or it is taken up again and brought up to date, it is gone (wave 4, fix 2, F2-3)."""
+    return [r for r in store.all("records") if not (r.kind == "default" and store.has("obligations", r.about)
+                                                    and not in_default(store, r.about))]
+
+
+def _age_lane_b(store: Store) -> None:
+    """With lane B, in proportion (wave 4, fix 2, F2-4): each agreement behind keeps the day it first fell behind;
+    from 7 days after it, and every four weeks while anything on it is overdue, one late fee of 10% of what is then
+    overdue ($5 to $25), added to what is owed on it, where an organisation is owed and it is not a wage; no notice beyond the one of the day an instalment is missed (the
+    organisation's letter carries the totals); a due overdue four weeks defaults, and the agreement is put on the
+    public register once, in plain words. None of it while time to pay is given (a `Hold`)."""
+    held = {h.obligation for h in store.all("holds") if h.until >= store.day}
+    for ob in store.all("obligations"):
+        if ob.penalty:
+            continue
+        late = owed_dues(store, ob.id)
+        if not late:
+            if ob.behind >= 0:
+                store.set("obligations", ob.id, f"routine:caught-up:{ob.id}", behind=-1)
+            continue
+        if ob.behind < 0:
+            store.set("obligations", ob.id, f"routine:behind:{ob.id}", behind=min(d.day for d in late))
+            ob = store.get("obligations", ob.id)
+        if ob.id in held:
+            continue
+        age = store.day - ob.behind
+        charges = ob.kind != "wage" and store.has("orgs", ob.payee)      # an organisation's terms; not a wage
+        if charges and age >= FEE_AFTER_DAYS and (age - FEE_AFTER_DAYS) % FEE_EVERY == 0:
+            cause = f"routine:late-fee:{ob.id}:{store.day}"
+            fee = create(store, kind="bill", payer=ob.payer, payee=ob.payee,
+                         cents=fee_cents(sum(d.cents - d.paid for d in late)), first=store.day,
+                         memo=f"{FEE_ON}{ob.memo}", ends="both", made_by="routine",
+                         cause=cause, penalty=True)
+            store.set("obligations", fee, cause, of=ob.id)
+        for due in late:
+            if due.status != "arrears" or store.day - due.day < DEFAULT_AFTER_DAYS:
+                continue
+            cause = f"routine:default:{due.id}"
+            store.set("dues", due.id, cause, status="defaulted")
+            if not store.where("records", kind="default", about=ob.id):
+                text = (f"Payments overdue more than four weeks: {name_of(store, ob.payer)} to "
+                        f"{name_of(store, ob.payee)} ({_shown(ob.memo)}), since {date_text(due.day)}.")
+                store.add("records", Record(store.new_id("rec", cause), store.day, "default", ob.id, text), cause)
+            for hook in ON_DEFAULT:
+                hook(store, ob, due)
+
+
+def fee_waits(store: Store, fee: Obligation) -> bool:
+    """With lane B, whether a late fee waits rather than being taken (wave 4, fix 2, F2-4): it is paid when the payer
+    pays what they owe on its agreement, or taken with an instalment of it that the bank has taken today with nothing
+    on it overdue (fees are collected after instalments); or once the agreement is over with nothing owed on it."""
+    if not fee.of or not store.has("obligations", fee.of):
+        return False
+    ob = store.get("obligations", fee.of)
+    if owed_dues(store, ob.id) or held_back(ob, store.day) or ob.status in ("stopped", "breached"):
+        return True
+    if ob.status == "finished":
+        return False
+    return not [d for d in store.where("dues", obligation=ob.id, day=store.day) if d.status == "paid"]
+
+
 def age_arrears(store: Store) -> None:
     """Charge the late fee, send the two-weeks notice, and default, each once, on dues in arrears; none
-    of it, while time to pay is given on the obligation (a `Hold`), on its dues."""
+    of it, while time to pay is given on the obligation (a `Hold`), on its dues. With lane B, `_age_lane_b`."""
+    if _lane_b(store):
+        return _age_lane_b(store)
     held = {h.obligation for h in store.all("holds") if h.until >= store.day}
     for due in store.where("dues", status="arrears"):
         if due.obligation in held:
@@ -435,9 +533,6 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
     if held_back(ob) and ob.stopped_on >= 0:
         text = (f"{_cap(_shown(ob.memo))}, {money(remainder)}, due {date_text(due.day)}, was not taken: "
                 f"you stopped it on {date_text(ob.stopped_on)}. It is owed.")
-    elif held_back(ob, due.day):
-        text = (f"{_cap(_shown(ob.memo))}, {money(remainder)}, due {date_text(due.day)}, was not taken: the bank takes "
-                f"it again from {date_text(ob.resumes_on)}. It is owed.")
     else:
         text = f"{_cap(_payment(ob, due.day, remainder))} could not be taken."
         if not held_back(ob, due.day):
@@ -445,12 +540,12 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
             savings = f"savings:{ob.payer}"
             if store.ledger.has(savings):
                 text += f" Its savings held {money(store.balance(savings))}."
-    _tell(store, ob.payer, text, cause)
+    _tell(store, ob.payer, text, cause, to=bills_adult(store, ob.payer))     # one notice, to one adult (F2-4)
 
 
 def _collect_order(store: Store, due: Due) -> tuple:
-    kind = store.get("obligations", due.obligation).kind
-    return (kind != "wage", due.day, KIND_ORDER.index(kind), id_key(due.id))
+    ob = store.get("obligations", due.obligation)
+    return (ob.kind != "wage", bool(ob.of), due.day, KIND_ORDER.index(ob.kind), id_key(due.id))   # fees last (F2-4)
 
 
 def collect(store: Store) -> None:
@@ -474,6 +569,10 @@ def collect(store: Store) -> None:
         account = store.ledger.accounts[ob.payer]
         if ob.payee == CARD and remainder > 0 and account.balance < remainder and not account.allow_credit:
             _declined(store, ob, due, remainder, cause)
+            continue
+        if remainder > 0 and ob.penalty and fee_waits(store, ob):     # paid by hand, or with a taken instalment
+            if due.status == "due":
+                store.set("dues", due.id, cause, status="arrears")
             continue
         if remainder > 0 and (held_back(ob, due.day) or (account.balance < remainder and not account.allow_credit)):
             if due.status == "due":
@@ -630,6 +729,8 @@ def pay(store: Store, payer: str, payee: str, cents: int, memo: str, cause: str,
         obs = [o for o in obs if o.id == ref]
         if not obs:
             raise ValueError(f"{ref!r} is not an obligation from {payer} to {payee}")
+    if (ref is not None or toward is not None) and _lane_b(store):    # its late fees after its instalments (F2-4)
+        obs += [f for f in fees_of(store, obs[0].id) if f.payer == payer]
     plan = _plan(store, obs, cents, match, ahead)
     if plan:
         memo += " (counted toward " + "; ".join(f"{ob.memo} due {date_text(day)}" for ob, day, _ in plan) + ")"
@@ -648,7 +749,9 @@ def _plan(store: Store, obs: list[Obligation], cents: int,
     plan: list[tuple[Obligation, int, int]] = []
     left = cents
     arrears = [d for ob_id in by_id for d in owed_dues(store, ob_id)]
-    arrears.sort(key=lambda d: (d.day, KIND_ORDER.index(by_id[d.obligation].kind), id_key(d.obligation)))
+    fees_last = _lane_b(store)          # with lane B: instalments oldest first, then late fees (wave 4, fix 2, F2-4)
+    arrears.sort(key=lambda d: (fees_last and bool(by_id[d.obligation].of), d.day,
+                                KIND_ORDER.index(by_id[d.obligation].kind), id_key(d.obligation)))
     for due in arrears:
         take = min(left, due.cents - due.paid)
         if take > 0:
@@ -656,7 +759,7 @@ def _plan(store: Store, obs: list[Obligation], cents: int,
             left -= take
     if left > 0 and match is True:
         nexts = [(day, KIND_ORDER.index(o.kind), id_key(o.id), o) for o in obs
-                 if (day := next_instalment(store, o)) is not None and (o.last is None or day <= o.last)
+                 if not o.of and (day := next_instalment(store, o)) is not None and (o.last is None or day <= o.last)
                  and (ahead is None or day <= store.day + ahead)]
         if nexts:
             day, _, _, ob = min(nexts, key=lambda n: n[:3])
@@ -776,7 +879,8 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
             what = (f"the rent to {name_of(store, ob.payee)}" if ob.kind == "rent"
                     else f"an agreement with {name_of(store, ob.payee)}")
             text = f"{name_of(store, ob.payer)} stopped paying {what} ({_shown(ob.memo)})."
-            store.add("records", Record(store.new_id("rec", cause), store.day, "breach", ob.payer, text), cause)
+            if not _lane_b(store):          # a stop is nobody else's business (wave 4, fix 2, F2-3)
+                store.add("records", Record(store.new_id("rec", cause), store.day, "breach", ob.payer, text), cause)
             return "breach"
         _void_after(store, ob, store.day, cause)
         store.set("obligations", ob_id, cause, status="stopped")
