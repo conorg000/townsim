@@ -538,7 +538,7 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
                 f"you stopped it on {date_text(ob.stopped_on)}. It is owed.")
     else:
         text = f"{_cap(_payment(ob, due.day, remainder))} could not be taken."
-        if ob.ends == "payer" and _lane_b(store):
+        if _not_taken_later(store, ob):
             text += " It is not taken later; the next is taken on its day."
         if not held_back(ob, due.day):
             text += f" The {name_of(store, ob.payer)} account held {money(store.balance(ob.payer))}."
@@ -546,6 +546,13 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
             if store.ledger.has(savings):
                 text += f" Its savings held {money(store.balance(savings))}."
     _tell(store, ob.payer, text, cause, to=bills_adult(store, ob.payer))     # one notice, to one adult (F2-4)
+
+
+def _not_taken_later(store: Store, ob: Obligation) -> bool:
+    """With lane B, a standing payment the payer set up at their own will (kind 1: `ends == "payer"`; to anyone, their
+    savings included): an instalment it cannot take is simply not taken, never owed (wave 4, fix 3). A task's bill,
+    also at the payer's will, goes to arrears as before: its task is stopped on it (`tasks.complete_due`)."""
+    return ob.kind == "standing" and ob.ends == "payer" and _lane_b(store)
 
 
 def _collect_order(store: Store, due: Due) -> tuple:
@@ -580,7 +587,7 @@ def collect(store: Store) -> None:
                 store.set("dues", due.id, cause, status="arrears")
             continue
         if remainder > 0 and (held_back(ob, due.day) or (account.balance < remainder and not account.allow_credit)):
-            if due.status == "due" and ob.ends == "payer" and due.paid == 0 and _lane_b(store):
+            if due.status == "due" and _not_taken_later(store, ob) and due.paid == 0:
                 store.set("dues", due.id, cause, status="void")      # at the payer's will: simply not taken (fix 3)
                 _tell_not_taken(store, ob, due, remainder, cause)
                 if ob.status == "active" and due.day == _last_instalment(ob):
