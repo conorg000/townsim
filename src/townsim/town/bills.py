@@ -730,7 +730,8 @@ def arrears_letters(store: Store, cause: str) -> None:
     first fell behind (wave 4, A2 corrected; fix 2, F2-4), from its records, as its reminders are written: what is
     overdue, the late fees charged and paid, and one line saying what to pay and how."""
     for ob in store.all("obligations"):
-        if ob.kind not in ARREARS_KINDS or ob.penalty or not store.has("orgs", ob.payee) or ob.behind < 0:
+        if (ob.kind not in ARREARS_KINDS or ob.penalty or ob.ends != "both" or not store.has("orgs", ob.payee)
+                or ob.behind < 0):                  # only what is owed under an agreement (kind 2; fix 3)
             continue
         late = sorted(obligations.owed_dues(store, ob.id), key=lambda d: d.day)
         age = store.day - ob.behind
@@ -1284,16 +1285,28 @@ def position(store: Store, d, writer: str, text: str = "") -> list[str]:
         events.append((r.day, 0, what))
     if b.status == "paid" and b.paid and not quoted_it and b.paid_on >= 0:
         events.append((b.paid_on, 0, f"It was paid on {_when(store, b.paid_on)}."))
-    for day, cents in refunds(store, bg):
-        if day >= b.issued:
-            events.append((day, 2, f"On {_when(store, day)} we refunded {money(cents)} of credit to the "
-                                   f"{_account(store, bg.account)}."))
+    back = [(day, cents) for day, cents in refunds(store, bg) if day >= b.issued]
+    for day, cents in back:
+        events.append((day, 2, f"On {_when(store, day)} we refunded {money(cents)} of credit to the "
+                               f"{_account(store, bg.account)}."))
     said += [x for _, _, x in sorted(events, key=lambda e: (e[0], e[1]))]
+    whence = []
+    came = [r for r in received(store, bg) if r.credit and r.ref != b.ref]
+    if came and (b.credit or back or bg.credit):      # where the credit came from, from the records (fix 3)
+        r = came[-1]
+        who = f"by {r.by}" if r.by else f"from the {_account(store, r.src)}"
+        why = ("when nothing more was owed on it." if r.credit == r.cents else
+               f"{money(r.credit)} of it more than was owed.")
+        whence.append((f"The credit came from a payment of {money(r.cents)} {who} on {_when(store, r.day)}"
+                     + (f", quoting {r.ref}, " if r.ref else ", ") + why) if len(came) == 1 else
+                    (f"The credit came from {len(came)} payments of more than was owed, the latest of "
+                     f"{money(r.cents)} {who} on {_when(store, r.day)}" + (f", quoting {r.ref}." if r.ref else ".")))
     if b.status == "open" and owed(b):
         said.append(f"{money(owed(b))} is owed on it now, due {_when(store, b.due)}." if b.due >= store.day else
                     f"{money(owed(b))} is owed on it now; it was due on {_when(store, b.due)}.")
     elif b.status != "cancelled":
         said.append("Nothing is owed on it now.")
+    said += whence
     others = [x for x in every if x.id != b.id]
     earlier = [x for x in others if (x.issued, id_key(x.id)) < (b.issued, id_key(b.id))]
     if earlier:

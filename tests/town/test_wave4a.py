@@ -1219,3 +1219,57 @@ def test_f2_5_a_subscription_stopped_at_the_bank_tells_the_firm_in_its_mail():
 def test_f2_5_the_unreachable_takes_it_again_branch_is_gone():
     import inspect
     assert "again from" not in inspect.getsource(obligations._tell_not_taken)
+
+
+# --- Fix round 3 -----------------------------------------------------------------------------------------------------
+
+def _christmas_club(s):
+    """Seed 3: the Novaks, with no income, set up a $10 weekly "Christmas club" payment to Farrington (kind 1: at the
+    payer's will; nobody is owed it)."""
+    out = _do(s, "p12", "standing_payment", to=BANK, amount=10, day="Monday", note="Christmas club")
+    assert out.ok, out.msg
+    _no_income(s, "h5")
+    return next(o for o in s.all("obligations") if o.kind == "standing" and o.payer == "h5" and "Christmas" in o.memo)
+
+
+def test_f3_a_standing_payment_at_the_payers_will_that_cannot_be_taken_is_simply_not_taken():
+    s = opened(3)
+    club = _christmas_club(s)
+    _days(s, 40)
+    dues = [d for d in s.where("dues", obligation=club.id)]
+    assert dues and not [d for d in dues if d.status in obligations.OWED], [(d.day, d.status) for d in dues]
+    assert not obligations.fees_of(s, club.id)
+    assert not [r for r in s.all("records") if r.about == club.id]
+    assert not [m for m in s.all("messages") if m.sender == "org9" and club.id in m.text]
+    told = [t for t in _notices(s, "p12", 1) if "Christmas club" in t]
+    assert len(told) == len(dues) and all("could not be taken" in t for t in told), told
+
+
+def test_f3_the_same_stopped_has_ended_and_nothing_more_happens_on_it():
+    s = opened(3)
+    club = _christmas_club(s)
+    _days(s, 20)
+    assert _do(s, "p12", "stop", id=club.id).ok
+    _days(s, 21)
+    assert s.get("obligations", club.id).status == "stopped"
+    assert not obligations.fees_of(s, club.id)
+    assert not [o for o in s.all("obligations") if o.penalty and o.payer == "h5" and "Christmas" in o.memo]
+    assert not [d for d in s.where("dues", obligation=club.id) if d.status in obligations.OWED or d.day > 21]
+    assert not [r for r in obligations.public_records(s) if r.about == club.id]
+
+
+def test_f3_a_loan_owed_under_an_agreement_still_carries_its_fee_record_and_letters():
+    s = opened(3)
+    _stopped_six_weeks(s)
+    assert [(f.made_on, f.cents) for f in obligations.fees_of(s, "ob50")] == [(14, 2020), (42, 2500)]
+    assert len([r for r in s.all("records") if r.about == "ob50"]) == 1
+    assert [m.day for m in s.all("messages") if m.sender == "org9" and "ob50" in m.text] == [14, 28, 42]
+
+
+def test_f3_the_refund_letter_says_where_the_credit_came_from():
+    s = opened(3)
+    _paid_twice(s)
+    got, moved = _letter(s, "p9", "Please refund my $239.50.", f"Refunded.\n\n{SIGNED}", {"action": "refund_credit"})
+    assert moved == 13950
+    assert ("The credit came from a payment of $239.50 by Aaron Nolan on Monday 2 March, quoting D-350875, when "
+            "nothing more was owed on it.") in got, got

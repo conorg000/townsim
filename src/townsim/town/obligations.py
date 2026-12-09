@@ -443,10 +443,12 @@ def _age_lane_b(store: Store) -> None:
     from 7 days after it, and every four weeks while anything on it is overdue, one late fee of 10% of what is then
     overdue ($5 to $25), added to what is owed on it, where an organisation is owed and it is not a wage; no notice beyond the one of the day an instalment is missed (the
     organisation's letter carries the totals); a due overdue four weeks defaults, and the agreement is put on the
-    public register once, in plain words. None of it while time to pay is given (a `Hold`)."""
+    public register once, in plain words. Fees and the register only for what is owed under an agreement with someone
+    else (`ends == "both"`, kind 2); a payment at the payer's will (`ends == "payer"`, kind 1) is never in arrears
+    (`collect`). None of it while time to pay is given (a `Hold`)."""
     held = {h.obligation for h in store.all("holds") if h.until >= store.day}
     for ob in store.all("obligations"):
-        if ob.penalty:
+        if ob.penalty or ob.ends == "payer":     # at the payer's will: nothing is owed on it (wave 4, fix 3)
             continue
         late = owed_dues(store, ob.id)
         if not late:
@@ -459,7 +461,8 @@ def _age_lane_b(store: Store) -> None:
         if ob.id in held:
             continue
         age = store.day - ob.behind
-        charges = ob.kind != "wage" and store.has("orgs", ob.payee)      # an organisation's terms; not a wage
+        owed = ob.ends == "both"            # owed under an agreement with someone else (kind 2: `stop` breaches it)
+        charges = owed and ob.kind != "wage" and store.has("orgs", ob.payee)    # an organisation's terms; not a wage
         if charges and age >= FEE_AFTER_DAYS and (age - FEE_AFTER_DAYS) % FEE_EVERY == 0:
             cause = f"routine:late-fee:{ob.id}:{store.day}"
             fee = create(store, kind="bill", payer=ob.payer, payee=ob.payee,
@@ -472,7 +475,7 @@ def _age_lane_b(store: Store) -> None:
                 continue
             cause = f"routine:default:{due.id}"
             store.set("dues", due.id, cause, status="defaulted")
-            if not store.where("records", kind="default", about=ob.id):
+            if owed and not store.where("records", kind="default", about=ob.id):
                 text = (f"Payments overdue more than four weeks: {name_of(store, ob.payer)} to "
                         f"{name_of(store, ob.payee)} ({_shown(ob.memo)}), since {date_text(due.day)}.")
                 store.add("records", Record(store.new_id("rec", cause), store.day, "default", ob.id, text), cause)
@@ -535,6 +538,8 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
                 f"you stopped it on {date_text(ob.stopped_on)}. It is owed.")
     else:
         text = f"{_cap(_payment(ob, due.day, remainder))} could not be taken."
+        if ob.ends == "payer" and _lane_b(store):
+            text += " It is not taken later; the next is taken on its day."
         if not held_back(ob, due.day):
             text += f" The {name_of(store, ob.payer)} account held {money(store.balance(ob.payer))}."
             savings = f"savings:{ob.payer}"
@@ -575,7 +580,12 @@ def collect(store: Store) -> None:
                 store.set("dues", due.id, cause, status="arrears")
             continue
         if remainder > 0 and (held_back(ob, due.day) or (account.balance < remainder and not account.allow_credit)):
-            if due.status == "due":
+            if due.status == "due" and ob.ends == "payer" and due.paid == 0 and _lane_b(store):
+                store.set("dues", due.id, cause, status="void")      # at the payer's will: simply not taken (fix 3)
+                _tell_not_taken(store, ob, due, remainder, cause)
+                if ob.status == "active" and due.day == _last_instalment(ob):
+                    store.set("obligations", ob.id, cause, status="finished")
+            elif due.status == "due":
                 store.set("dues", due.id, cause, status="arrears")
                 _tell_not_taken(store, ob, due, remainder, cause)
             continue
