@@ -617,12 +617,20 @@ def test_f1_i4_a_request_accepted_within_the_week_of_its_fee_pays_it_and_does_no
     assert "still owed" not in got.msg, got.msg
 
 
+def _emptied(s, account: str) -> None:
+    """`account` with nothing in it, so that this morning's collection finds an instalment it cannot take."""
+    if s.balance(account) > 0:
+        s.transfer(account, "outside:opening", s.balance(account), "test: emptied", "test")
+
+
 # --- I5, I6, M6: the bank's loans desk -------------------------------------------------------------------------------
 
 def test_f1_i5_an_overdue_instalment_is_counted_once():
-    """Seed 3: the Novaks' van loan (ob36), $29.00 a week, one instalment overdue at the opening."""
+    """Seed 3: the Novaks' van loan (ob36), $29.00 a week, with one instalment overdue (their account emptied before
+    the morning's collection: since the opening fortnight is carried, nobody opens with one overdue)."""
     from townsim.town import desks, loop
     s = opened(3)
+    _emptied(s, "h5")
     loop.routine(s)
     text = "\n".join(desks.records(s, desks.desk_of(s, "org9"), "p12"))
     assert "Overdue: $29.00" in text, text
@@ -664,6 +672,7 @@ def test_f1_a_loans_desk_letter_is_written_by_code_with_an_instalment_overdue():
     from townsim.town import desks, loop
     from townsim.town.replies import Keys, ScriptedReplier
     s = opened(3)
+    _emptied(s, "h5")
     loop.routine(s)
     assert _do(s, "p12", "message", to=BANK, text="How much is left on our van loan?").ok
     s.advance_day()

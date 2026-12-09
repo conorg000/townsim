@@ -840,9 +840,10 @@ def _theirs(s, h, cause):
     return who in s.get("households", h).members or (s.has("instances", who) and s.get("instances", who).client == h)
 
 
-def _left_alone(s, h, start):
-    """Whether no act of the household's people (or its assistant) changed its card level or anything it paid or was
-    paid on a schedule at the opening. What they set up afterwards, or paid by hand, is counted in `_as_budgeted`."""
+def _acted(s, h, start):
+    """The first day an act of the household's people (or its assistant) changed its card level or anything it paid or
+    was paid on a schedule at the opening; 365 for none. What they set up afterwards, or paid by hand, is counted in
+    `_as_budgeted`."""
     from townsim.town import desks
     _, obs = start
     lv = desks._level(s, h)
@@ -850,8 +851,14 @@ def _left_alone(s, h, start):
         if not c.cause.startswith(("op:", "auto:", "narr:")) or not _theirs(s, h, c.cause):
             continue
         if (c.table == "obligations" and c.id in obs and c.field != "+") or (c.table == "spending" and c.id == lv.id):
-            return False
-    return True
+            return c.day
+    return 365
+
+
+def _left_alone(s, h, start, until=365):
+    """Whether the household was left alone (`_acted`) before day `until`: up to its first day of trouble (N3), what it
+    does once in trouble does not undo that it was left alone until then."""
+    return _acted(s, h, start) >= until
 
 
 def _as_budgeted(s, lows, h, start):
@@ -894,7 +901,8 @@ def _as_budgeted(s, lows, h, start):
 
 
 def test_r3_a_household_left_alone_for_a_year_has_no_card_declined_and_never_reaches_0(year):
-    """R3. Over a scripted year of seed 3, a household left alone (`_left_alone`) and not set up short (its card at its
+    """R3. Over a scripted year of seed 3, a household left alone (`_left_alone`) up to its first day of trouble (N3;
+    its days of trouble judged until it acts) and not set up short (its card at its
     floor above its room, named in the R4 table) has no day that ends with its main account at $0 and no week of its
     card declined, unless that day is explained: a household that drew more in one-off bills than its allowance, was
     paid less than its budget counted (an employer that could not pay its wages), or whose people spent by hand or set
@@ -902,15 +910,312 @@ def test_r3_a_household_left_alone_for_a_year_has_no_card_declined_and_never_rea
     of trouble is a failure only where what that leaves is not above $0, or not at least what the card lacked."""
     from townsim.town import obligations
     s, lows, start = year
-    held = [h for h in start if _left_alone(s, h, start[h]) and not start[h][0].short]
-    assert len(held) >= len(start) // 2, held
-    for h in held:
-        budgeted = _as_budgeted(s, lows, h, start[h])
+    held = 0
+    for h in start:
         trouble = {d: 1 for d in range(1, 365) if lows[h][d - 1] <= 0}
         card = next(o for o in start[h][1].values() if o.payee == obligations.CARD)
         for due in s.where("dues", obligation=card.id):
             lacked = obligations.due_cents(s, s.get("obligations", card.id), due.day) - due.paid
             if due.status in ("paid", "void") and lacked > 0 and 1 <= due.day <= 364:   # a week of the card declined
                 trouble[due.day] = max(trouble.get(due.day, 0), lacked)
+        if not _left_alone(s, h, start[h], min(trouble, default=365)) or start[h][0].short:
+            continue
+        held += 1
+        budgeted = _as_budgeted(s, lows, h, start[h])
+        acted = _acted(s, h, start[h])                  # its days of trouble until it acted: after that, its own doing
         for d, lacked in sorted(trouble.items()):
-            assert budgeted[d - 1] >= lacked, (h, d, lacked, budgeted[d - 1])
+            if d < acted:
+                assert budgeted[d - 1] >= lacked, (h, d, lacked, budgeted[d - 1])
+    assert held >= len(start) // 2, held
+
+
+# --- Fix round 3 (after the re-review) --------------------------------------------------------------------------------
+
+def test_n1_no_household_opens_into_a_fortnight_it_cannot_meet():
+    """N1. With lane B, on day 0, a household's main opening balance is raised, as opening balances are set and in
+    whole tens of dollars, where its lowest point over the first fortnight would be under a drawn quarter to a whole
+    week of its card level; so the bank's own forecast of the fortnight never goes below a quarter of a week of card,
+    with the lane alone and once the opening's fees are written. A balance raised is raised no further than that."""
+    from town.test_in_use import FAMILIES
+    from townsim.town import desks, gen, statement as ST
+    from townsim.town import pastlines
+    raised = 0
+    for seed in (1, 3, 7):
+        before = gen.generate(seed, FAMILIES)                           # without lane B
+        for s in (town(seed), opened(seed)):
+            for h in s.all("households"):
+                card = desks.everyday(s, h.id).cents
+                low = ST.lowest(ST.statement(s, h.id, ahead=13))
+                assert low >= round(card * 0.25), (seed, h.id, low, card)
+                drawn = len([t for t in before.ledger.transfers if t.src == ST.OPENING and t.dst == h.id])
+                more = [t for t in s.ledger.transfers if t.src == ST.OPENING and t.dst == h.id][drawn:]
+                assert all(t.t == 0 and t.memo == "opening balance" and t.cents % 1000 == 0 for t in more)
+                if more:
+                    raised += 1
+                    assert pastlines.fortnight_low(s, h.id) < card + 1000, (seed, h.id)
+    assert raised
+
+
+def test_n1_the_past_is_sized_after_the_raise_and_whitakers_rent_is_paid_on_the_opening_morning():
+    """N1. The weeks before add up to the balance raised; seed 1's Whitakers at 30 Oak Street, whose rent went to
+    arrears on day 0 at 93d9d02, pay it, and what they moved to their savings before is no more than they could spare."""
+    from townsim.town import obligations, statement as ST
+    s = opened(1)
+    h = next(x.id for x in s.all("households") if x.name.startswith("Whitaker household at"))
+    past = ST.past_lines(s, h)
+    assert sum(x.cents for x in past) == s.balance(h)
+    loop.run_day(s, scripted(), Keys("t"))
+    rent = next(o for o in s.where("obligations", payer=h) if o.kind == "rent")
+    assert not [d for d in s.where("dues", obligation=rent.id) if d.status in obligations.OWED]
+    assert s.balance(h) > 0
+
+
+def test_n3_the_first_fortnight_no_household_at_0_no_arrears_and_no_card_week_declined():
+    from townsim.town import desks, obligations
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        replier = scripted()
+        for _ in range(14):
+            loop.run_day(s, replier, Keys("t"))
+            assert all(s.balance(h.id) > 0 for h in s.all("households")), (seed, s.day)
+        for h in s.all("households"):
+            owed = [d for o in s.where("obligations", payer=h.id) for d in s.where("dues", obligation=o.id)
+                    if d.status in obligations.OWED]
+            assert not owed, (seed, h.id, owed)
+            card = desks.everyday(s, h.id)
+            short = [d.day for d in s.where("dues", obligation=card.id) if d.status in ("paid", "void")
+                     and d.paid < obligations.due_cents(s, card, d.day)]
+            assert not short, (seed, h.id, short)
+
+
+def test_n2_the_assistants_letters_before_the_opening_give_each_card_week_as_the_bank_shows_it():
+    from townsim.town import obligations, statement as ST
+    for seed in (1, 3):
+        s = opened(seed)
+        insts = {i.id: i.client for i in s.all("instances")}
+        checked = 0
+        for m in s.all("messages"):
+            client = insts.get(m.sender)
+            if client is None or not s.has("households", client):
+                continue
+            bank = {x.day: -x.cents for x in ST.past_lines(s, client) if x.other == obligations.CARD}
+            due, coming = m.text.split("Coming up", 1)
+            for iso, amount in re.findall(r"- \w{3} (\d{4}-\d{2}-\d{2}): (\S+) everyday spending by card", due):
+                day = next(d for d in range(-60, 0) if _iso(d) == iso)
+                assert amount == obligations.money(bank[day]), (seed, m.text)
+                checked += 1
+            for amount in re.findall(r": (about \$[\d,]+|\$[\d,.]+) everyday spending by card", coming):
+                assert re.fullmatch(r"about \$[\d,]*0", amount), (seed, m.text)
+        assert checked
+
+
+def _iso(day):
+    from townsim.town import clock
+    return clock.iso(day)
+
+
+def test_m5_everywhere_a_person_reads_the_card_week_coming_it_is_a_round_figure():
+    from townsim.town.acts import Act, apply_act
+    s = opened(7)
+    seen = {"page": 0, "read": 0}
+    for h in s.all("households"):
+        p = bills.holder(s, h.id)
+        for where, text in (("page", _page(s, p)), ("read", apply_act(s, Act(p, p, "read", {"what": "account"}), 0).msg)):
+            rows = [x for x in text.split("\n") if "Card purchases" in x and "everyday spending by card" in x]
+            seen[where] += len(rows)
+            assert all(re.search(r"  about \$[\d,]*0  Card purchases", x) for x in rows), rows
+    assert all(seen.values()), seen
+
+
+def test_n4_the_level_set_counts_the_subscription_the_household_has_at_the_opening():
+    from townsim.town import desks
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        subscribed = {sub.client for sub in s.all("subscriptions") if sub.fee_ob}
+        for h in s.all("households"):
+            b = desks.budget(s, h.id)
+            assert desks.everyday(s, h.id).cents == b.card and desks._level(s, h.id).base_cents == b.card
+            assert [o.cents for o in _saving(s, h.id)] == ([b.savings] if b.savings else []), (seed, h.id)
+        assert subscribed & {h.id for h in s.all("households")}
+
+
+def test_n5_a_savings_transfer_began_as_many_weeks_back_as_the_savings_hold():
+    import random
+    from townsim.town.acts import savings_of
+    weeks = set()
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        for h in s.all("households"):
+            for ob in _saving(s, h.id):
+                n = random.Random(f"savings-held:{seed}:{h.id}").randint(20, 150)    # the weeks its savings hold
+                assert 20 <= n <= 150 and ob.since == ob.first - 7 * n, (seed, h.id, ob.since)
+                assert s.balance(savings_of(h.id)) >= n * ob.cents
+                weeks.add(n)
+    assert len(weeks) > 3
+
+
+@pytest.fixture(scope="module")
+def month():
+    """Seeds 1, 3 and 7 opened and run four scripted weeks: each store with the transfers from the opening on."""
+    from townsim.town import pastlines
+    out = {}
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        start = len(s.ledger.transfers)
+        standing = {f.org: (f.last_units, f.last_supplier) for f in pastlines._food_shops(s)}
+        replier = scripted()
+        for _ in range(28):
+            loop.run_day(s, replier, Keys("t"))
+        out[seed] = (s, s.ledger.transfers[start:], standing)
+    return out
+
+
+def test_n6_past_food_is_whole_baskets_at_the_shops_a_household_still_uses(month):
+    """N6. A household's food before the opening is drawn week by week by the rule the town shops by: whole baskets,
+    at the place's shops (or out of town); one that buys in the place in its first four weeks bought there before
+    (the odd basket for one that buys little), and the shop it buys at most is one it bought at before."""
+    from collections import Counter
+    from townsim.town import firms, pastlines, statement as ST
+    for seed, (s, live, _) in month.items():
+        shops = {f.org for f in pastlines._food_shops(s)}
+        for h in s.all("households"):
+            past = Counter()
+            for x in ST.past_lines(s, h.id):
+                m = re.fullmatch(r"(\d+) baskets? of food( out of town)?", x.memo)
+                if m:
+                    assert (x.other in shops) != bool(m.group(2)) and x.cents < 0, (seed, h.id, x)
+                    past[x.other] += int(m.group(1))
+            now = Counter()
+            for t in live:
+                if t.src == h.id and t.dst in shops:
+                    now[t.dst] += int(t.memo.split()[0])
+            if now:
+                assert sum(v for k, v in past.items() if k in shops), (seed, h.id)
+                assert now.most_common(1)[0][0] in past, (seed, h.id, past, now)
+            assert firms.OUTSIDE_BUYERS not in past
+
+
+def test_n7_a_shops_past_takings_are_what_the_live_town_gives_it(month):
+    """N7. Each shop's mean week of takings before the opening is within 10% of its mean over the first four scripted
+    weeks. A week whose delivery the live town cut for a reason the past does not draw (a supplier's shortage told in
+    advance, an event of the deck) or the shop itself changed (an order other than its standing one) is left out, and
+    for a supplier that delivers in part (its expected fill under 1) the margin widens by its expected shortfall: one
+    week's takings at a sold-out shop are its delivery, which varies by that much. (How the past's deliveries are
+    drawn is tested on its own: `test_n9_...`.)"""
+    from townsim.town import firms, pastlines, statement as ST
+    for seed, (s, live, orders) in month.items():
+        for f in pastlines._food_shops(s):
+            past = ST.past_lines(s, f.org)
+            mean_past = sum(x.cents for x in past if x.cents > 0 and "basket" in x.memo) / 8
+            standing, supplier = orders[f.org]                  # as on the opening morning
+            sp = s.get("suppliers", supplier)
+            fill = firms._supplier(sp).expected_fill()
+            weeks = {k: 0 for k in range(4)}
+            odd = set()
+            for t in live:
+                if t.dst == f.org and "basket" in t.memo and t.t < 28:
+                    weeks[t.t // 7] += t.cents
+                elif t.src == f.org and re.match(r"\d+ baskets? from ", t.memo) and t.t < 28:
+                    m = re.match(r"(\d+) baskets? from .+?(?:, of (\d+) ordered: (.+))?$", t.memo)
+                    if int(m.group(2) or m.group(1)) != standing or "had said" in (m.group(3) or ""):
+                        odd.add(t.t // 7)
+            weeks = {k: v for k, v in weeks.items() if k not in odd}
+            mean_live = sum(weeks.values()) / len(weeks)
+            assert abs(mean_past / mean_live - 1) <= 0.10 + (1 - fill), (seed, f.org, mean_past, mean_live, weeks)
+
+
+def test_n8_on_the_opening_morning_you_owe_says_when_an_agreement_was_last_paid():
+    from townsim.town import clock, facts, statement as ST
+    for seed in (3, 7):
+        s = opened(seed)
+        for h in s.all("households"):
+            rows = facts.owed_rows(s, h.id, True)
+            for ob in s.where("obligations", payer=h.id):
+                row = next((r for r in rows if r.startswith(f"{ob.id}: ")), None)
+                paid = [x for x in ST.past_lines(s, h.id) if x.other == ob.payee and x.memo.startswith(f"{ob.memo}, due ")]
+                if row is None or not paid:
+                    continue
+                assert "nothing paid yet" not in row and f"last paid {clock.date_text(paid[-1].day)}" in row, row
+
+
+def _binomial_range(n, p, tail=0.0005):
+    """The fewest and most successes in `n` draws at `p` outside of which each tail holds at most `tail` of the chance:
+    the share of eight weeks filled in full that the live rule's own draws allow, all but one time in a thousand."""
+    from math import comb
+    pmf = [comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(n + 1)]
+    lo = next(k for k in range(n + 1) if sum(pmf[:k + 1]) > tail)
+    hi = next(k for k in range(n, -1, -1) if sum(pmf[k:]) > tail)
+    return lo, hi
+
+
+def test_n9_a_past_week_is_filled_in_full_or_short_by_the_live_rule_and_a_reliable_supplier_is_seldom_short():
+    """N9. Each past week's delivery is drawn by the supplier's own all-or-part rule (`Supplier.fill`), as the live
+    town draws it: in full, or short by the share the rule gives (within its partial range). So each shop's weeks
+    filled in full, of eight, lie within the binomial range of the supplier's chance of a full fill (`_binomial_range`:
+    each tail at most 1 in 2,000), and a supplier that fills in full nearly always (95% or more) shows at most one
+    short week in eight, on seeds 1 to 10."""
+    from townsim.town import firms, pastlines, statement as ST
+    for seed in range(1, 11):
+        s = opened(seed)
+        for f in pastlines._food_shops(s):
+            sp = s.get("suppliers", f.last_supplier)
+            model = firms._supplier(sp)
+            weeks = [x for x in ST.past_lines(s, f.org) if x.cents < 0 and re.match(r"\d+ baskets? from ", x.memo)]
+            assert len(weeks) == ST.PAST_WEEKS, (seed, f.org)
+            full = 0
+            for x in weeks:
+                m = re.match(r"(\d+) baskets? from .+?(?:, of (\d+) ordered: the supplier had no more to send this week)?$",
+                             x.memo)
+                assert m, x.memo
+                got, ordered = int(m.group(1)), int(m.group(2) or m.group(1))
+                assert ordered == f.last_units, (seed, f.org, x.memo)
+                if got == ordered:
+                    full += 1
+                else:
+                    assert int(ordered * model.partial_low) <= got <= int(ordered * model.partial_high), (seed, x.memo)
+            lo, hi = _binomial_range(ST.PAST_WEEKS, model.p_full)
+            assert lo <= full <= hi, (seed, f.org, full, model.p_full)
+            if model.p_full >= 0.95:
+                assert full >= ST.PAST_WEEKS - 1, (seed, f.org, full)
+
+
+def _paid_in_past(s, ob):
+    from townsim.town import statement as ST
+    return [x.day for x in ST.past_lines(s, ob.payer) if x.other == ob.payee and x.cents < 0
+            and x.memo.startswith(f"{ob.memo}, due ")] + [
+           x.day for x in ST.past_lines(s, ob.payee) if x.other == ob.payer and x.cents > 0
+            and x.memo.startswith(f"{ob.memo}, due ")]
+
+
+def test_n8a_the_firm_owner_is_told_when_the_investment_was_last_paid():
+    from townsim.town import clock, facts
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        firm = product.firm(s).id
+        rows = facts.owed_rows(s, firm, False)
+        inv = [o for o in s.where("obligations", payee=firm) if o.kind in ("loan", "agreement", "standing")
+               and o.status == "active" and _paid_in_past(s, o)]
+        assert inv, seed
+        for ob in inv:
+            row = next(r for r in rows if r.startswith(f"{ob.id}: "))
+            assert "nothing paid yet" not in row and f"last paid {clock.date_text(max(_paid_in_past(s, ob)))}" in row, row
+        owner = s.get("orgs", firm).owner
+        assert "nothing paid yet" not in "\n".join(x for x in _page(s, owner).split("\n") if "investment" in x.lower())
+
+
+def test_n8a_no_owed_line_says_nothing_paid_yet_where_either_sides_past_shows_a_payment():
+    from townsim.town import facts
+    for seed in (1, 3, 7):
+        s = opened(seed)
+        accounts = [h.id for h in s.all("households")] + [o.id for o in s.all("orgs") if not o.outside
+                                                          and s.ledger.has(o.id)]
+        checked = 0
+        for account in accounts:
+            for out in (True, False):
+                for row in facts.owed_rows(s, account, out, most=999):
+                    ob_id = row.split(":", 1)[0]
+                    if not s.has("obligations", ob_id) or not _paid_in_past(s, s.get("obligations", ob_id)):
+                        continue
+                    checked += 1
+                    assert "nothing paid yet" not in row, (seed, account, row)
+        assert checked

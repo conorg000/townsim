@@ -640,8 +640,8 @@ OWED_LEAST = 2                     # and when it gives way last of all
 BOOK_LINES = 12
 GOING_OUT = 10
 COMING_IN = 6
-from townsim.town.statement import (MEMO_CHARS, MEMO_WORDS, Counted, cut_words, earlier_text, label, lowest_line, memo,  # noqa: E402,F401
-                                    other_and_memo, savings_line)
+from townsim.town.statement import (MEMO_CHARS, MEMO_WORDS, Counted, about, cut_words, earlier_text, label,  # noqa: E402,F401
+                                    lowest_line, memo, other_and_memo, savings_line)
 _OWED_KINDS = ("loan", "agreement", "standing")
 
 
@@ -715,6 +715,26 @@ def _last_paid(store: Store) -> dict[str, tuple[int, int]]:
         for ob in between[(x.src, x.dst)]:
             if f"{ob.memo} due " in tail:
                 found.setdefault(ob.id, (x.t, x.cents))
+    return _past_paid(store, since, found)
+
+
+def _past_paid(store: Store, since: int, found: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
+    """`found`, with the latest payment toward each obligation not in it from the lines its payer's statement shows
+    before the opening (`statement.past_lines`), as far back as `since`: an instalment taken there is a payment as one
+    taken since is (fix round 3, N8). Where the payer's lines show none (a payer beyond the place has no lines), the
+    payee's are read: what either side's account shows paid is paid (fix round 4, N8a)."""
+    from townsim.town.statement import past_lines
+    for ob in store.all("obligations"):
+        if ob.id in found:
+            continue
+        for account, other, sign in ((ob.payer, ob.payee, -1), (ob.payee, ob.payer, 1)):
+            if not store.has("pastlines", account):
+                continue
+            lines = [x for x in past_lines(store, account) if x.day >= since and x.other == other
+                     and x.cents * sign > 0 and x.memo.startswith(f"{ob.memo}, due ")]
+            if lines:
+                found[ob.id] = (lines[-1].day, abs(lines[-1].cents))
+                break
     return found
 
 
@@ -889,7 +909,8 @@ def coming(store: Store, ups: list, most: int) -> list[str]:
         held = (f"; stopped on {date_text(ob.stopped_on)}, not taken" if ob is not None and ob.status == "breached"
                 and ob.stopped_on >= 0 and _lane_b(store) else "")
         ref = "" if u.other == CARD else f" ({u.obligation}{held})"      # card spending: no agreement, no id (B8)
-        rows.append((not late, u.day, f"  {day}  {money(u.cents)}  {name_of(store, u.other)}  {memo(u.memo)}{ref}"))
+        cents = f"about {about(u.cents)}" if u.other == CARD else money(u.cents)   # a week's shopping, foreseen (M5)
+        rows.append((not late, u.day, f"  {day}  {cents}  {name_of(store, u.other)}  {memo(u.memo)}{ref}"))
     rows.sort(key=lambda r: r[:2])
     out = [r[2] for r in rows[:most]]
     if len(rows) > most:

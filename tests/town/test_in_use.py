@@ -437,12 +437,22 @@ def test_fees_from_equals_past_fees_then_collections(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_open_moves_no_money(seed):
+    """Nothing the opening writes moves money. With its subscriptions written, a household's opening balance may be
+    raised, as opening balances are set, so that its first fortnight (fix round 3, N1) and its savings' weeks before
+    (R2) hold with the fee it now pays: that and nothing else (seed 21's Nolans, $30)."""
+    from townsim.town.statement import OPENING
     s = town(seed)
     accounts = {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()}
     transfers = list(s.ledger.transfers)
     in_use.open(s)
+    raised = s.ledger.transfers[len(transfers):]
+    assert s.ledger.transfers[:len(transfers)] == transfers
+    assert all(t.src == OPENING and t.t == 0 and t.memo == "opening balance" and t.dst.removeprefix("savings:")
+               in {h.id for h in s.all("households")} for t in raised), raised
+    for t in raised:
+        accounts[t.dst] = (accounts[t.dst][0] + t.cents, accounts[t.dst][1])
+        accounts[OPENING] = (accounts[OPENING][0] - t.cents, accounts[OPENING][1])
     assert {a.id: (a.balance, a.allow_credit) for a in s.ledger.accounts.values()} == accounts
-    assert s.ledger.transfers == transfers
     assert not s.all("dues") or all(x.day >= 0 for x in s.all("dues"))
 
 
@@ -453,7 +463,7 @@ def test_open_depends_on_seed_only():
 
 # --- Group 2, Task 2.2: letters, memory, run log -------------------------------------------------------------------
 
-_LINE = re.compile(r"^- (\w{3}) (\d{4}-\d{2}-\d{2}): (\$[\d,]+\.\d{2}) (?:(to|from) ([^,]+), )?(.+)$")
+_LINE = re.compile(r"^- (\w{3}) (\d{4}-\d{2}-\d{2}): (\$[\d,]+\.\d{2}|about \$[\d,]+) (?:(to|from) ([^,]+), )?(.+)$")
 _SHOWN_DAY = re.compile(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d{2}-\d{2})\b")
 _STORE_ID = re.compile(r"\b(?:p|h|org|as|ob|rq|sub|msg|n|rm|tk|jb|du|mb|ts|rl|vn|pl|cn|lg|pf|st|pr|rec)\d+\b")
 
@@ -496,6 +506,11 @@ def test_weekly_letters_name_only_what_the_obligations_scheduled(seed):
                 got = _LINE.match(x)
                 assert got, x
                 day = _iso_day(got.group(2))
+                if got.group(3).startswith("about "):                   # a week of the card to come (fix 3, N2)
+                    from townsim.town.statement import about
+                    assert part == "Coming up" and got.group(6) == "everyday spending by card", x
+                    assert any(d_ == day and f"about {about(c_)}" == got.group(3) and not who for d_, c_, _, who in due), x
+                    continue
                 cents = int(got.group(3).strip("$").replace(",", "").replace(".", ""))
                 if got.group(4):                                        # `to X, memo`
                     assert (day, cents, "out" if got.group(4) == "to" else "in", got.group(5)) in due, x

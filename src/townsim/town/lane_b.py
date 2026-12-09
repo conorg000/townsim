@@ -22,8 +22,9 @@ def install(store: Store, cause: str = "routine:lane-b") -> str:
     """Install lane B: the trade services organisation beyond the place, with an account, named for
     the regional office's area; the web's prepared pages (`web.install`); and the outside desks with
     each household's usual spending (`desks.install`); the billers and each household's and business's bills
-(`bills.install`); on day 0, each household's transfer to its savings (`desks.put_by`) and savings that
-could have held the weeks before the opening (`pastlines.raise_savings`); the investment's term; and people's time: an owner's work
+(`bills.install`); on day 0, each household's transfer to its savings (`desks.put_by`), a main balance that
+carries its first fortnight (`pastlines.raise_main`) and savings that could have held the weeks before the opening
+(`pastlines.raise_savings`); the investment's term; and people's time: an owner's work
 for a business itemised, and caring and second jobs drawn (`_time`); and people's traits and employers'
 rules (`traits.draw`). Returns its id; installing again changes
 nothing."""
@@ -45,9 +46,10 @@ nothing."""
     from townsim.town import bills
     bills.install(store, cause)
     desks.bank_desk(store, cause)               # the lender's desk, after the others (wave 4, A7)
-    if store.day == 0:                          # wave 4, C1 rework: what is left in an ordinary week, put by, and
-        from townsim.town import pastlines      # savings that could have held the weeks before the opening
-        desks.put_by(store, cause)
+    if store.day == 0:                          # wave 4, C1 rework: what is left in an ordinary week, put by, a main
+        from townsim.town import pastlines      # balance that carries the first fortnight, and savings that could
+        desks.put_by(store, cause)              # have held the weeks before the opening
+        pastlines.raise_main(store, cause)
         pastlines.raise_savings(store, cause)
     from townsim.town import investment
     investment.term(store, cause)

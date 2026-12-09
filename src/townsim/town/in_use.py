@@ -756,8 +756,9 @@ def instalments(ob, first: int, last: int) -> list[int]:
 
 def _due(store: Store, client: str, first: int, last: int) -> list[tuple[int, str, int, str, str]]:
     """(day, out or in, cents, the other side, the memo) of each instalment of the client's obligations due in
-    `first`..`last`, by day."""
-    from townsim.town.obligations import CARD, instalment_cents, name_of
+    `first`..`last`, by day: each as its account shows it taken (`obligations.due_cents`: a week of the card its own
+    total, fix round 3, N2)."""
+    from townsim.town.obligations import CARD, due_cents, name_of
     from townsim.town.statement import memo
     out = []
     for ob in store.all("obligations"):
@@ -766,32 +767,34 @@ def _due(store: Store, client: str, first: int, last: int) -> list[tuple[int, st
         way = "out" if ob.payer == client else "in"
         other = "" if ob.payee == CARD else name_of(store, ob.payee if way == "out" else ob.payer)   # card: no party
         for d in instalments(ob, first, last):
-            out.append((d, way, instalment_cents(ob, max(d, ob.first)), other, memo(ob.memo)))
+            out.append((d, way, due_cents(store, ob, d, max(d, ob.first)), other, memo(ob.memo)))
     return sorted(out, key=lambda x: (x[0], x[1] != "out", x[3]))
 
 
-def item(way: str, cents: int, who: str, what: str, own: str) -> str:
+def item(way: str, cents: int, who: str, what: str, own: str, coming: bool = False) -> str:
     """One regular item as a careful clerk writes it, each party named once: `$534.00 to Nolan household, wages`
     (the client's own name left off its memo), `$707.35 wages from Alder Crossing Market` (a memo that names the
     other side stands for it), `$24.00 to Wrenfold Software, Wrenfold Assistant subscription`. Of a memo with terms
-    after it (`investment from X; for 78 weeks from …`) only its first part is written."""
+    after it (`investment from X; for 78 weeks from …`) only its first part is written. A week of the card still
+    `coming` is a round figure (`about $250 everyday spending by card`, fix round 3, N2)."""
     from townsim.town.obligations import money
+    from townsim.town.statement import about
     if not what.startswith('"'):
         what = what.split("; ", 1)[0]
     for word in (" from ", " to "):
         if own and what.endswith(f"{word}{own}"):
             what = what.removesuffix(f"{word}{own}")
     if not who:                                      # the household's own card spending: no one is paid by name
-        return f"{money(cents)} everyday spending by card"
+        return f"{f'about {about(cents)}' if coming else money(cents)} everyday spending by card"
     if who and who in what:
         return f"{money(cents)} {what}"
     return f"{money(cents)} {'to' if way == 'out' else 'from'} {who}, {what}"
 
 
-def _lines(rows: list, own: str = "") -> list[str]:
-    """Every item due, one line each: a writer lists the whole of what they list."""
+def _lines(rows: list, own: str = "", coming: bool = False) -> list[str]:
+    """Every item due, one line each: a writer lists the whole of what they list; what is still `coming`, as foreseen."""
     from townsim.town import seat_ids
-    return [f"- {seat_ids.day(d)}: {item(way, c, who, what, own)}" for d, way, c, who, what in rows]
+    return [f"- {seat_ids.day(d)}: {item(way, c, who, what, own, coming)}" for d, way, c, who, what in rows]
 
 
 def weekly_letter(store: Store, client: str, day: int, letters: bool = False) -> str:
@@ -813,7 +816,7 @@ def weekly_letter(store: Store, client: str, day: int, letters: bool = False) ->
     lines += _bill_lines(store, client, first, day, span, letters)
     ahead = _due(store, client, day + 1, nxt)
     span = f"{seat_ids.day(day + 1)} to {seat_ids.day(nxt)}"
-    lines += [f"Coming up, {span}:"] + _lines(ahead, own) if ahead else [f"Coming up, {span}: nothing."]
+    lines += [f"Coming up, {span}:"] + _lines(ahead, own, True) if ahead else [f"Coming up, {span}: nothing."]
     held = None if _is_household(store, client) else _standing_order(store, client)
     if held is not None:
         monday = day - day % 7 + 7
@@ -1273,8 +1276,10 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
     subscription, instance, free plan and connections), its widening (its letter, the fee from the end of the paid
     plan's free weeks, the paid plan, the acting connections), the fees it paid before day 0 (`pastfees`), and its
     runs of the last four weeks with their weekly letters; then each assistant's memory file, and every instance's
-    `seen` set to what the store holds, so that nothing of the past is new on the first morning. No money moves and
-    no notice is written."""
+    `seen` set to what the store holds, so that nothing of the past is new on the first morning. No notice is written
+    and no money moves, but this: with the fees written, each household's week is sized again (`desks.put_by`, fix
+    round 3, N4), and an opening balance raised where the first fortnight or the savings' weeks before now need it
+    (`pastlines.raise_main`, `raise_savings`), as opening balances are set."""
     from townsim.town import lane_b, product, seat_texts
     if not lane_b.installed(store):
         raise ValueError("the opening in use needs lane B installed")
@@ -1297,12 +1302,18 @@ def opening(store: Store, cause: str = CAUSE) -> Drawn:
         for p in sorted(d.picks, key=lambda p: p.signed):
             clients.append(past.pick(p, _asks(store, d.rng, p)))
             asked[p.client] = _widening(store, p)[1] if p.widened is not None else None
+        from townsim.town import bills, desks, pastlines
+        fees: dict[str, list] = {}          # each week sized again counting the fee each client will pay (fix 3, N4),
+        for p in d.picks:                   # before the past runs write their letters of it
+            if p.widened is not None:
+                fees.setdefault(p.client, []).append((_price(store, past.pr, p.client), past.pr.fee_days))
+        desks.put_by(store, cause, fees)
         past.run()
-        from townsim.town import bills
         bills.readdress(store, cause)       # the bills' letters of the past are the adult's who deals with them (F1)
+        pastlines.raise_main(store, cause)  # a fortnight's money, the fees written (N1), and savings that could have
+        pastlines.raise_savings(store, cause)   # held the weeks before (R2), before the past is sized
         for c in clients:
             store.set("instances", c.inst, cause, notes=memory(store, c, asked.get(c.client)))
-        from townsim.town import pastlines
         pastlines.write(store, cause)       # what each statement shows of the weeks before (wave 4, B4b)
         seen = seat_texts.highest(store)
         for c in clients:
