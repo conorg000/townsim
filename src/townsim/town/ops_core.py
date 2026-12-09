@@ -854,11 +854,16 @@ def _tell_firm_left(store: Store, ob, cause: str) -> None:
     if bank is None or firm is None or not firm.owner:
         return
     text = (f"{bank.name}\nCancelled payment · {firm.name}\n\n"
-            f"On {date_text(ob.stopped_on)} {obligations.name_of(store, ob.payer)} cancelled the bank payment of "
-            f"{money(ob.cents)} {_every_said(ob)} to {firm.name} for {memo_shown(ob.memo)} ({ob.id}). Nothing more "
+            f"On {date_text(ob.stopped_on)} {_the(obligations.name_of(store, ob.payer))} cancelled the bank payment of "
+            f"{money(ob.cents)} {_every_said(ob)} to {firm.name} for {_the(memo_shown(ob.memo))} ({ob.id}). Nothing more "
             f"will be collected from their account under it.")
     store.add("messages", Message(store.new_id("msg", cause), store.day, bank.id, firm.owner, text, org=firm.id),
               cause)
+
+
+def _the(name: str) -> str:
+    """`the Nolan household`, `the Wrenfold Assistant subscription`: a household or a subscription with its article."""
+    return f"the {name}" if name.split()[-1] in ("household", "subscription") else name
 
 
 def _every_said(ob) -> str:
