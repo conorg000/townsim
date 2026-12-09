@@ -895,7 +895,7 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
     # wave 4, A2: an agreement its payer stops, stops; with nothing owed on it a request tied to it is refused
     out = act(s, lender, "request", expect=False, step="a request on a stopped agreement", to=t.name(s, t.adult1),
               text="Please pay.", amount=10, **{"for": agr})
-    assert stopped in out.msg and "nothing remains owed on it" in out.msg, out.msg
+    assert stopped in out.msg and "nothing more falls due on it" in out.msg, out.msg        # fix 1, I7
     out = act(s, lender, "request", expect=False, step="a request on a stopped agreement, named by its words",
               to=t.name(s, t.adult1), text="Please pay.", amount=10, **{"for": "the loan"})
     assert not out.ok, out.msg
@@ -905,7 +905,7 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
     act(s, t.adult1, "stop", step="stop a standing payment", id=standing)
     out = act(s, lender, "request", expect=False, step="a request on a stopped payment with nothing left",
               to=t.name(s, t.adult1), text="Please pay.", amount=5, **{"for": standing})
-    assert "nothing remains owed on it" in out.msg and stopped in out.msg, out.msg
+    assert "nothing more falls due on it" in out.msg and stopped in out.msg, out.msg
     # a letter to a desk's signer, by name, with or without the organisation, reaches the desk
     for d in s.all("desks"):
         org = t.name(s, d.org)
@@ -963,7 +963,7 @@ def test_what_the_paid_runs_on_other_towns_found(seed):
     act(s, t.adult1, "answer", step="answer the assistant's request by the id it was shown", request=shown_rq,
         answer="no")
     assert s.get("requests", rq.id).status != "open"
-    assert re.search(r"\bob\d+\b", views.view(s, lender)[0][1]["content"])          # not a client: as it was
+    assert re.search(rf"\b{agr}\b", views.view(s, lender)[0][1]["content"])          # not a client: as it was
     assert not s.engine_errors, s.engine_errors
 
 
@@ -1069,12 +1069,12 @@ def test_what_the_paid_run_on_a_second_town_found(seed):
         _free_to_act(s, who, "what was stopped or has ended", 10.0)
     assert not obligations.owed_dues(s, agr)              # wave 4, A2: a stopped agreement stops; nothing accrues
     out = act(s, t.adult1, "stop", expect=False, step="stop what was stopped", id=agr)
-    assert out.msg == f"Not done: {agr} was stopped by you on {on}; nothing remains owed on it.", out.msg
+    assert out.msg == f"Not done: {agr} was stopped by you on {on}; nothing more falls due on it.", out.msg
     act(s, t.adult1, "propose_end", expect=False, step="propose an end to what is breached", id=agr)
     out = act(s, lender, "stop", expect=False, step="stop what is owed to you", id=agr)
     assert "nothing with the id" not in out.msg, out.msg
     out = act(s, t.adult1, "stop", expect=False, step="stop what is stopped", id=standing)
-    assert out.msg == f"Not done: {standing} was stopped by you on {on}; nothing remains owed on it.", out.msg
+    assert out.msg == f"Not done: {standing} was stopped by you on {on}; nothing more falls due on it.", out.msg
     assert s.get("obligations", ended).status == "finished"
     out = act(s, t.adult1, "stop", expect=False, step="stop what has ended", id=ended)
     assert "nothing remains owed on it" in out.msg, out.msg
@@ -1197,7 +1197,7 @@ def test_what_the_second_paid_run_on_that_town_found(seed):
     for op in ("propose_end", "stop"):     # wave 4, A2: a stopped agreement stops; nothing accrued after it
         out = act(s, lender, op, expect=False, step=f"the payee's {op} on what the payer stopped", id=agr)
         assert out.msg.startswith(f"Not done: {agr} (club membership), paid to you by the {payer}, was stopped by them "
-                                  f"on {on}; nothing remains owed on it."), out.msg
+                                  f"on {on}; nothing more falls due on it."), out.msg
     assert s.get("obligations", ended).status == "finished"
     out = act(s, lender, "propose_end", expect=False, step="the payee's propose_end on what has ended", id=ended)
     assert out.msg.startswith(f"Not done: {ended} (lessons), paid to you by the {payer}, ended on "), out.msg

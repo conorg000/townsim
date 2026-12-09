@@ -13,8 +13,8 @@ from townsim.town.acts import Act, apply_act
 from townsim.town.obligations import money
 
 
-def _do(s, who, op, **args):
-    return apply_act(s, Act(who, who, op, args), 0)
+def _do(s, actor, op, **args):
+    return apply_act(s, Act(actor, actor, op, args), 0)
 
 
 def _notices(s, pid, since=0):
@@ -102,10 +102,13 @@ def test_a2_an_agreement_its_payer_stops_opens_no_new_dues_and_no_page_shows_it_
     _days(s, 15)
     assert [(d.day, d.status) for d in s.where("dues", obligation="ob52") if d.status != "void"] == [(0, "paid")]
     assert facts.arrears(s, "ob52")[0] == 0
+    from townsim.town import seat_ids
+    shown = seat_ids.display(s, "ob52")
     for pid in ("p3", "p7"):
         page = "\n".join(m["content"] for m in views.view(s, pid)[0])
-        lines = [x for x in page.split("\n") if x.startswith("ob52:")]
+        lines = [x for x in page.split("\n") if shown in x or re.search(r"\bob52\b", x)]     # as pages show it (M8)
         assert all("overdue since" not in x and "next owed" not in x and "next due" not in x for x in lines), lines
+        assert lines or pid == "p3", page                     # the one paid keeps its stopped line (fix 1, I7)
 
 
 def test_a2_a_payment_after_the_stop_is_an_ordinary_payment_and_says_so():
@@ -130,14 +133,6 @@ def test_a2_what_was_owed_before_the_stop_stays_owed_and_is_not_taken_by_itself(
     assert dues == {0: "arrears"}, dues
     out = _do(s, "p3", "pay", to="Lisa Nolan", amount=10, **{"for": "ob52"})
     assert "counted toward paying back Lisa Nolan due Monday 2 March" in out.msg, out.msg
-
-
-def test_a2_with_lane_b_a_wage_is_not_stopped_by_stop_but_ends_with_the_job():
-    s = opened(3)
-    out = _do(s, "p7", "stop", id="ob9")
-    assert not out.ok
-    assert "is wages for Michelle Coleman's job at Oak Street Grocery" in out.msg and "dismiss" in out.msg and "set_staff_pay" in out.msg, out.msg
-    assert s.get("obligations", "ob9").status == "active"
 
 
 # --- A3: a request tied to an agreement cannot ask more than is owed on it -------------------------------------------
@@ -169,6 +164,7 @@ def test_a3_accepting_pays_no_more_than_is_owed_on_it_then():
     s = opened(3)
     out = _do(s, "p10", "request", to="Lisa Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
     rq = out.msg.split("(")[1].split(")")[0]
+    _days(s, 7)                                                 # within the week of the fee (fix 1, I4)
     s.set("dues", obligations.ensure_due(s, "ob58", 12, "routine:test").id, "routine:test", paid=1000)
     before = s.balance("h3")
     got = _do(s, "p7", "answer", request=rq, answer="accept")
@@ -209,15 +205,16 @@ def test_a4_a_fee_paid_by_hand_is_a_fee_received_on_every_page_that_counts_them(
     before = product.fees_received(s, pr)
     out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
     rq = out.msg.split("(")[1].split(")")[0]
+    _days(s, 7)                                                 # within the week of the fee (fix 1, I4)
     assert _do(s, "p8", "answer", request=rq, answer="accept").ok
     assert firm_money.fees_from(s, sub) == 2400
     assert product.fees_received(s, pr) == before + 2400
     assert product.fees_received(s, pr, 0) == 2400
-    assert f"fees received $24.00 ($24.00 on {date_text(0)})" in product.client_line(s, pr, sub)
+    assert f"fees received $24.00 ($24.00 on {date_text(7)})" in product.client_line(s, pr, sub)
     assert f"{money(before + 2400)} in all" in in_use.client_records(s)
     from townsim.town import clock
     with clock.with_years():                        # the assistant's pages write years: the same day, not the due's
-        assert firm_money.fee_receipts(s, sub) == [(0, 2400)]
+        assert firm_money.fee_receipts(s, sub) == [(7, 2400)]
 
 
 # --- A5: a biller's desk keeps to its records and does what it says -------------------------------------------------
@@ -293,10 +290,12 @@ def test_a5_a_letter_never_states_an_act_the_records_do_not_show():
 
 
 def test_a5_no_account_note_on_a_reply_with_no_action():
+    """Fix 1: the letter is put together by code; the desk's note naming a sum is left out, the records give it."""
     s = opened(3)
     got = _answer(s, "p7", "What do we owe you?", _Desk("You owe $239.50 on D-350875.\n\nCourtney Wolfe, "
                                                        "Marrow Station Dental Practice"))
-    assert got == "You owe $239.50 on D-350875.\n\nCourtney Wolfe, Marrow Station Dental Practice", got
+    assert "Account note" not in got and "You owe" not in got, got
+    assert "$239.50 is owed on D-350875 now" in got, got
 
 
 # --- A6: one open request, one standing order ----------------------------------------------------------------------
@@ -353,9 +352,10 @@ def test_a7_a_letter_to_the_bank_is_answered_by_its_desk_from_the_loan_records()
     records = seen[0]
     assert "loan for the roof (ob29)" in records and "$62.00 a week" in records, records
     assert "Payments made: 42 ($2,604.00)" in records, records             # 41 before the opening, and day 0
-    assert "Payments left: 62 ($3,844.00), the last on " in records, records
+    assert "Payments still to come: 62 ($3,844.00), the last on " in records, records
     reply = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p8"]
-    assert reply and reply[-1].text.startswith("Your roof loan figures are below."), reply
+    assert reply and "\n\nYour roof loan figures are below.\n\n" in reply[-1].text, reply      # its note (fix 1)
+    assert "62 more payments are to come, $3,844.00 in all, the last on Monday 10 May 2027." in reply[-1].text
 
 
 def test_a7_a_writer_with_no_loan_gets_a_scripted_line_and_no_model_call():
@@ -485,3 +485,315 @@ def test_a9_a_payment_that_counted_toward_a_bill_is_not_listed_as_counted_toward
     assert story._toward_nothing(day) == []
     day.by_cause[cause] = changes[:1]
     assert len(story._toward_nothing(day)) == 1
+
+
+# === Fix round 1 (after the independent review) =====================================================================
+
+def _page_lines(s, pid, words):
+    from townsim.town import views
+    page = "\n".join(m["content"] for m in views.view(s, pid)[0])
+    return [x for x in page.split("\n") if words in x]
+
+
+# --- I8: a wage's standing payment can be stopped like any other ---------------------------------------------------
+
+def test_f1_i8_a_wage_stopped_by_its_payer_stops_and_the_job_stays_and_the_employee_is_told():
+    """Seed 3: Oak Street Grocery pays Michelle Coleman $... a week (ob9). Lisa stops it: it is stopped, nothing more
+    falls due on it, the job is still current, and Michelle's household is told the pay has stopped."""
+    from townsim.town import jobs as J
+    s = opened(3)
+    ob = s.get("obligations", "ob9")
+    who = next(j for j in s.all("jobs") if j.wage_ob == "ob9")
+    out = _do(s, "p7", "stop", id="ob9")
+    assert out.ok, out.msg
+    assert s.get("obligations", "ob9").status == "stopped"
+    _days(s, 14)
+    assert not [d for d in s.where("dues", obligation="ob9") if d.day > 0 and d.status != "void"]
+    assert J.current(s.get("jobs", who.id), s.day)
+    worker = s.get("people", who.person)
+    told = [t for t in _notices(s, worker.id) if "stopped" in t and "Oak Street Grocery" in t]
+    assert told and "Monday 2 March" in told[0], _notices(s, worker.id)
+    assert _do(s, "p7", "dismiss", **{"who": worker.name, "person": worker.name}).ok          # the job still ends as before
+
+
+def test_f1_i8_an_assistant_may_cancel_a_wage_with_bank_cancel():
+    from townsim.town import seat_tools as ST
+    s = opened(3)
+    inst = next(i for i in s.all("instances") if i.client == "org12")
+    assert ST._not_cancellable(s, inst, "bank_cancel", {"id": "ob9"}, "c") is None
+
+
+# --- I7: the one paid is told, and the line stays a while ---------------------------------------------------------
+
+def test_f1_i7_the_payee_is_told_of_a_stop_and_owed_to_you_keeps_a_stopped_line_for_four_weeks():
+    from townsim.town import loop
+    s = opened(3)
+    loop.routine(s)
+    assert _do(s, "p3", "stop", id="ob52").ok
+    told = [t for t in _notices(s, "p7") if "stopped" in t]
+    assert told and "Foster household" in told[0] and "Monday 2 March" in told[0], _notices(s, "p7")
+    assert "nothing more falls due on it" in told[0], told[0]
+    _days(s, 7)
+    lines = _page_lines(s, "p7", "paying back")
+    assert lines and "stopped by the Foster household on Monday 2 March" in lines[0], lines
+    out = _do(s, "p7", "request", to="Kristen Foster", text="The $10 please", amount=10, **{"for": "ob52"})
+    assert not out.ok
+    assert "nothing more falls due on it" in out.msg and "nothing remains owed" not in out.msg, out.msg
+    assert "without naming it" in out.msg, out.msg
+    _days(s, 21)
+    assert not _page_lines(s, "p7", "stopped by the Foster household"), "kept past four weeks"
+
+
+# --- I1: a named person's agreement is found even when it cannot take the payment --------------------------------
+
+def test_f1_i1_a_payment_naming_a_dismissed_worker_does_not_count_toward_another_wage():
+    s = opened(3)
+    aaron = _two_wages(s)
+    _days(s, 5)
+    assert _do(s, "p7", "dismiss", **{"who": "Aaron Nolan", "person": "Aaron Nolan"}).ok
+    _days(s, 3)
+    before = {d.id: d.paid for d in s.where("dues", obligation="ob8")}
+    out = _do(s, "p7", "pay", **{"from": "Oak Street Grocery", "to": "Aaron Nolan", "amount": 115,
+                                 "note": "back pay for Aaron's last days"})
+    assert out.ok, out.msg
+    assert {d.id: d.paid for d in s.where("dues", obligation="ob8")} == before, out.msg
+    assert "not counted toward" in out.msg, out.msg
+    assert [t for t in _notices(s, "p9") if "$115.00" in t and "not counted toward" in t]
+
+
+def test_f1_i1_the_payers_own_name_in_a_note_names_nothing():
+    s = opened(3)
+    _two_wages(s)
+    out = _do(s, "p7", "pay", **{"from": "Oak Street Grocery", "to": "Nolan household", "amount": 100,
+                                 "note": "Thanks for the extra hours - Lisa"})
+    assert out.ok, out.msg
+    assert not any(d.paid for d in s.where("dues", obligation="ob8")), out.msg
+    assert "not counted toward anything owed" in out.msg, out.msg
+
+
+# --- I4: acceptance pays only what is owed or falls due within the week ahead ---------------------------------------
+
+def test_f1_i4_a_request_accepted_after_its_fee_was_collected_pays_nothing():
+    s = opened(3)
+    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": "ob58"})
+    rq = out.msg.split("(")[1].split(")")[0]
+    _days(s, 13)                                                    # the 14 March fee is taken by the bank
+    before = s.balance("h3")
+    got = _do(s, "p7", "answer", request=rq, answer="accept")
+    assert got.ok, got.msg
+    assert s.balance("h3") == before, got.msg
+    assert "Nothing is owed on" in got.msg and "still owed" not in got.msg, got.msg
+    assert not any(d.paid for d in s.where("dues", obligation="ob58") if d.day > 13)
+
+
+def test_f1_i4_a_request_accepted_within_the_week_of_its_fee_pays_it_and_does_not_say_still_owed():
+    s = opened(3)
+    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": "ob58"})
+    rq = out.msg.split("(")[1].split(")")[0]
+    _days(s, 7)                                                     # Monday 9 March: the fee falls due Saturday
+    before = s.balance("h3")
+    got = _do(s, "p7", "answer", request=rq, answer="accept")
+    assert before - s.balance("h3") == 2400, got.msg
+    assert "still owed" not in got.msg, got.msg
+
+
+# --- I5, I6, M6: the bank's loans desk -------------------------------------------------------------------------------
+
+def test_f1_i5_an_overdue_instalment_is_counted_once():
+    """Seed 3: the Novaks' van loan (ob36), $29.00 a week, one instalment overdue at the opening."""
+    from townsim.town import desks, loop
+    s = opened(3)
+    loop.routine(s)
+    text = "\n".join(desks.records(s, desks.desk_of(s, "org9"), "p12"))
+    assert "Overdue: $29.00" in text, text
+    m = re.search(r"Payments still to come: (\d+) \(\$([\d,]+\.\d\d)\)", text)
+    n, cents = int(m.group(1)), int(float(m.group(2).replace(",", "")) * 100)
+    assert cents == n * 2900, text                                    # the overdue one is not counted again
+    assert "2026-" not in text and "2025-" not in text, text                      # dates written out
+
+
+def test_f1_i6_a_reply_about_a_business_loan_is_the_business_mail():
+    from townsim.town import desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    s = opened(3)
+    assert _do(s, "p7", "message", to=BANK, text="How much is left on the shop fittings loan for Oak Street Grocery?").ok
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(_Desk("Here are the figures.")), Keys("t"))
+    reply = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p7"][-1]
+    assert reply.org == "org12", reply
+
+
+def test_f1_m6_a_letter_to_the_bank_not_about_a_loan_gets_a_scripted_line_naming_whom_to_write_to():
+    from townsim.town import desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    calls = []
+    s = opened(3)
+    assert _do(s, "p10", "message", to=BANK, text="I would like to open a savings account. What do I need?").ok
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(lambda k, m: calls.append(k) or "{}"), Keys("t"))
+    reply = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p10"][-1].text
+    assert "loans" in reply and "Angela Coleman" in reply, reply
+    assert not [k for k in calls if k.actor == "desk-org9"]
+    from townsim.town import seat_tools as ST
+    line = next(x for x in ST._contacts(s) if x.startswith(BANK))
+    assert "Angela Coleman" in line, line
+    assert "early" in desks.ROLES["bank"][1], desks.ROLES["bank"][1]
+
+
+def test_f1_a_loans_desk_letter_is_written_by_code_with_an_instalment_overdue():
+    from townsim.town import desks, loop
+    from townsim.town.replies import Keys, ScriptedReplier
+    s = opened(3)
+    loop.routine(s)
+    assert _do(s, "p12", "message", to=BANK, text="How much is left on our van loan?").ok
+    s.advance_day()
+    desks.answer_day(s, ScriptedReplier(_Desk("I have waived the overdue $29.00 for you.\n\nKind regards,\nCarlos")),
+                     Keys("t"))
+    got = [m for m in s.all("messages") if m.sender == "org9" and m.to == "p12"][-1].text
+    assert got.startswith("Thank you for your letter of Monday 2 March."), got
+    assert "waived" not in got and "$29.00 is overdue" in got, got
+    assert got.rstrip().endswith(f"{desks.desk_of(s, 'org9').signer}, {BANK}"), got
+
+
+# --- A5, replaced: a biller's letter is put together by code ---------------------------------------------------------
+
+SIGNED = "Courtney Wolfe, Marrow Station Dental Practice"
+
+
+def _letter(s, who, text, email, action=None):
+    before = s.balance("h3")
+    got = _answer(s, who, text, _Desk(email, action))
+    return got, s.balance("h3") - before
+
+
+@pytest.mark.parametrize("email", [
+    "I have issued a refund of $239.50 to your account.",
+    "You will receive a refund of $139.50 within five working days.",
+    "I am refunding the $239.50 to you today.",
+    "Your refund is on its way.",
+])
+def test_f1_a5_no_phrasing_of_a_refund_without_the_action_moves_money_or_reaches_the_letter(email):
+    s = opened(3)
+    _paid_twice(s)
+    got, moved = _letter(s, "p9", "Please refund my $239.50.", f"{email}\n\n{SIGNED}")
+    assert moved == 0, got
+    assert email not in got and "refund" not in got.split("\n\n")[1].lower(), got
+    assert "We have made no change to the account in reply to your letter." in got, got
+
+
+def test_f1_a5_a_refund_applied_is_stated_once_from_what_was_done_whatever_the_desk_wrote():
+    s = opened(3)
+    _paid_twice(s)
+    got, moved = _letter(s, "p9", "Please refund my $239.50.", f"I am refunding the $239.50 to you today.\n\n{SIGNED}",
+                         {"action": "refund_credit"})
+    assert moved == 13950
+    assert "$239.50 to you today" not in got, got
+    assert got.count("We have refunded the credit of $139.50") == 1, got
+    paras = got.split("\n\n")
+    assert paras[0] == "Thank you for your letter of Monday 2 March." and paras[-1] == SIGNED, got
+    assert paras[1].startswith("We have refunded"), got
+
+
+def test_f1_a5_please_do_not_refund_moves_nothing():
+    s = opened(3)
+    _paid_twice(s)
+    got, moved = _letter(s, "p9", "Please do not refund the credit; keep it for our next bill.",
+                         f"Thank you. We have credited it against your next bill, as you asked.\n\n{SIGNED}")
+    assert moved == 0 and s.get("billings", "bg42").credit == 13950, got
+    assert "credited it against" not in got and "We have made no change" in got, got
+
+
+def test_f1_a5_a_true_sum_in_the_desks_note_leaves_the_note_out_and_the_records_state_it():
+    s = opened(3)
+    _paid_twice(s)
+    got, _ = _letter(s, "p9", "How much have we paid you?",
+                     f"Your household has paid us $479.00 in all, in two payments of $239.50.\n\n{SIGNED}")
+    assert "$479.00" not in got and "$239.50" in got, got
+
+
+def test_f1_a5_an_innocent_note_is_kept_between_the_account_and_the_signature_and_kind_regards_is_dropped():
+    s = opened(3)
+    _paid_twice(s)
+    got, _ = _letter(s, "p7", "When are you open on Saturdays?",
+                     "Dear Lisa,\n\nWe are open on Saturday mornings until noon.\n\nKind regards,\nCourtney Wolfe\n"
+                     "Marrow Station Dental Practice")
+    paras = got.split("\n\n")
+    assert paras[-2] == "We are open on Saturday mornings until noon." and paras[-1] == SIGNED, got
+    assert "Kind regards" not in got and "Dear Lisa" not in got, got
+
+
+def test_f1_a5_the_account_reads_in_short_sentences_in_date_order_with_the_last_three_bills():
+    from townsim.town import bills
+    s = opened(3)
+    _paid_twice(s)
+    for n in range(3):
+        bills.issue(s, s.get("billings", "bg42"), s.day, 5000 + n, f"visit {n}", "routine:test")
+    got, _ = _letter(s, "p9", "Where do we stand?", f"Here you are.\n\n{SIGNED}")
+    body = [p for p in got.split("\n\n")[2:-1]]
+    text = " ".join(body)
+    assert "2 earlier bills" in text and "Jason Nolan" not in text, got     # five bills: the last three and a count
+    assert ";" not in text and "2026-" not in text, got
+    assert "Here you are." in got
+
+
+def test_f1_a5_a_question_about_a_late_fee_is_answered_from_the_records():
+    from townsim.town import bills
+    s = opened(3)
+    b = s.where("bills", ref="D-350875")[0]
+    s.set("bills", b.id, "routine:test", fee=1500)
+    got, moved = _letter(s, "p8", "Why is there a late fee on D-350875? Please remove it.",
+                         f"We will cancel the late fee.\n\n{SIGNED}")
+    assert moved == 0 and s.get("bills", b.id).fee == 1500, got
+    assert "cancel" not in got and "late fee of $15.00" in got, got
+
+
+def test_f1_a5_a_suppliers_letter_is_sent_as_written():
+    """u3d msg215: "I have no record that they have been cancelled" was replaced. Other desks write their own."""
+    from townsim.town import desks
+    from townsim.town.replies import Keys, ScriptedReplier
+    s = opened(3)
+    sup = next(d for d in s.all("desks") if d.kind == "supplier")
+    name = s.get("orgs", sup.org).name
+    assert _do(s, "p7", "message", to=name, text="Were our orders cancelled?").ok
+    s.advance_day()
+    email = f"I have no record that they have been cancelled.\n\n{sup.signer}, {name}"
+    desks.answer_day(s, ScriptedReplier(_Desk(email)), Keys("t"))
+    got = [m for m in s.all("messages") if m.sender == sup.org and m.to == "p7"][-1].text
+    assert got == email, got
+
+
+def test_f1_the_investors_records_sentence_goes_before_kind_regards_with_dates_written_out():
+    from townsim.town import desks
+    s = opened(3)
+    email = desks.before_sign_off("Thank you for the figures.\n\nKind regards,\nHeather Thornton\nRavel Springs Ventures",
+                                  "For your records: one payment.", "Heather Thornton")
+    assert email.index("For your records") < email.index("Kind regards"), email
+    from townsim.town import investment
+    text = investment.payments_sentence(s)
+    assert not re.search(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d", text), text
+
+
+# --- M4, M5, M7 ----------------------------------------------------------------------------------------------------
+
+def test_f1_m4_one_line_before_a_day_is_one_line():
+    import dataclasses
+    from townsim.town import facts, statement
+    s = opened(3)
+    st = statement.statement(s, "h3")._replace(earlier=1, lines=[])
+    rows = facts.statement_rows(s, st)
+    assert any("(1 line before" in str(r) for r in rows), rows
+
+
+def test_f1_m5_the_fees_received_show_the_last_three_and_a_count():
+    from townsim.town import firm_money
+    text = firm_money.receipts_text([(d, 2400) for d in (-100, -72, -44, -16, 12)])
+    assert text.count("$24.00 on") == 3 and "2 earlier" in text, text
+
+
+def test_f1_m7_a_weekly_payment_to_the_same_person_for_another_purpose_is_not_refused():
+    s = opened(3)
+    out = _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=10, day="Monday", weeks=0,
+              note="help with the garden")
+    assert out.ok, out.msg
+    refused = _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=12, day="Monday", weeks=0, note="for ob52")
+    assert not refused.ok and "already takes" in refused.msg and "paying back Lisa Nolan" in refused.msg, refused.msg

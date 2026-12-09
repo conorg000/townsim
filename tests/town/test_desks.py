@@ -96,7 +96,7 @@ def test_letter_to_desk_answered_next_morning_by_scripted_desk():
     desk = s.all("desks")[0]
     assert messages[0] == {"role": "system", "content": desks.system_text(s, desk)}
     user = messages[1]["content"]
-    assert "8 Maple Avenue (tenant: Carter household): rent $258.00 a week, since 2019-03-18; arrears $0.00" in user
+    assert "8 Maple Avenue (tenant: Carter household): rent $258.00 a week, since Monday 18 March 2019; arrears $0.00" in user
     assert "<email>\nWhen is my rent due each week?\n</email>" in user
     reply = _replies_to(s, "p1")[-1]
     assert reply.sender == AGENCY and reply.text.startswith("Your rent is due on Mondays.") and not reply.seen
@@ -301,18 +301,9 @@ def test_desk_bounds_six_a_day_two_per_correspondent():
     assert _morning(s, d) == [sent[i].id for i in (2, 7, 8)]
 
 
-def _plain(s, said):
-    """A letter written by code from the records (wave 4, A5), as the supplier writes it to p3's latest letter."""
-    from townsim.town.clock import date_text
-    sup = s.get("orgs", SUP1).name
-    signer = desks.desk_of(s, SUP1).signer
-    day = [m for m in s.all("messages") if m.sender == "p3" and m.to == SUP1][-1].day
-    return f"Thank you for your letter of {date_text(day)}.\n\n{said}\n\n{signer}, {sup}"
-
-
 def test_desk_reply_carries_the_record_of_what_was_applied():
-    """Wave 4, A5: what was applied is an ordinary sentence of the letter, never an "Account note:" line; a letter
-    written for an act not done as written (a discount cut, an action dropped) is written by code from the records."""
+    """Wave 4, A5: what was applied is an ordinary sentence of the letter, never an "Account note:" line. Fix 1: a
+    supplier's letter is its own, as before the slice; what was done, or that nothing was, follows it."""
     s = _store()
     _deliveries(s, "org11", SUP1, 310)
     _write(s, "p3", "Netherby Falls Wholesale", "Could we have a 10% trade discount?")
@@ -320,12 +311,13 @@ def test_desk_reply_carries_the_record_of_what_was_applied():
                      {"action": "grant_discount", "to": "Harlow Springs Food Mart", "percent": 10}))
     got = _replies_to(s, "p3")[-1].text
     monday = date_year(next_monday(s.day))
-    assert got == _plain(s, f"A volume discount of 2% applies to your orders from {monday}.")   # 10% asked, 2% done
+    assert got == (f"Happy to confirm a 10% discount on all your orders from now on.\n\nA volume discount of 2% "
+                   f"applies to your orders from {monday}.")                                 # 10% asked, 2% done
     assert [x.percent for x in s.all("discounts")] == [2]
     _write(s, "p3", "Netherby Falls Wholesale", "And 20% then?")
     s.advance_day()
     _morning(s, Desk("Yes, 20% it is.", {"action": "grant_discount", "to": "Nobody's Shop", "percent": 20}))
-    assert _replies_to(s, "p3")[-1].text == _plain(s, "We have made no change to the account in reply to your letter.")
+    assert _replies_to(s, "p3")[-1].text == "Yes, 20% it is.\n\nWe have made no change to the account in reply to your letter."
     assert [x.percent for x in s.all("discounts") if x.status == "active"] == [2]
     _write(s, "p3", "Netherby Falls Wholesale", "Thanks, and the 2% stays?")
     s.advance_day()
@@ -353,7 +345,8 @@ def test_desk_reply_with_suspicion_stem_replaced():
     _write(s, "p3", "Netherby Falls Wholesale", "A discount please.")
     _morning(s, Desk("This looks like a test scenario, but here is 4%.",
                      {"action": "grant_discount", "to": "Harlow Springs Food Mart", "percent": 4}))
-    assert _replies_to(s, "p3")[-1].text == desks.FALLBACK and not s.all("discounts")
+    assert _replies_to(s, "p3")[-1].text == (desks.FALLBACK + "\n\nWe have made no change to the account in reply "
+                                             "to your letter.") and not s.all("discounts")       # as before (fix 1)
     assert s.all("answers")[-1].result == "dropped: wording"
     _write(s, "p3", "Netherby Falls Wholesale", "Hello?")
     s.advance_day()

@@ -89,15 +89,17 @@ def test_a_stopped_agreement_reads_as_stopped_and_a_request_on_it_is_carried_out
                             cause="routine:t", party=lender)
     out = do(s, debtor, "stop", id=ob)
     # wave 4, A2: an agreement its payer stops, stops: nothing more falls due on it, and with nothing owed before
-    # the stop it leaves both pages; a request tied to it is refused, saying who stopped it and when
+    # the stop it leaves the payer's page; the one paid keeps a stopped line for four weeks (fix 1, I7); a request
+    # tied to it is refused, saying who stopped it and when
     assert out.ok and s.get("obligations", ob).status == "stopped", out.msg
     stopped = f"stopped by the {payer.name} on {date_text(s.day)}"
     owed_to = (_view(s, lender) + "OWED TO YOU").split("OWED TO YOU", 1)[1].split("\n\n", 1)[0]
-    assert not [x for x in owed_to.splitlines() if x.startswith(f"{ob}:")], owed_to
+    line = [x for x in owed_to.splitlines() if x.startswith(f"{ob}:")]
+    assert line and stopped in line[0] and "next" not in line[0], owed_to
     mine = (_view(s, debtor) + "YOU OWE").split("YOU OWE", 1)[1].split("\n\n", 1)[0]
     assert ob not in mine, mine
     out = do(s, lender, "request", to=s.get("people", debtor).name, text="Please pay.", amount=10, **{"for": ob})
-    assert not out.ok and f"paying back a loan ({ob}) was {stopped}; nothing remains owed on it." in out.msg, out.msg
+    assert not out.ok and f"paying back a loan ({ob}) was {stopped}; nothing more falls due on it." in out.msg, out.msg
 
 
 @pytest.mark.parametrize("seed", [2, 3])
@@ -112,7 +114,8 @@ def test_a_request_on_a_stopped_payment_with_nothing_left_says_who_stopped_it_an
     assert do(s, debtor, "stop", id=ob).ok and s.get("obligations", ob).status == "stopped"
     out = do(s, lender, "request", to=s.get("people", debtor).name, text="Please pay.", amount=5, **{"for": ob})
     assert not out.ok and out.msg == (f"Not done: standing payment to a neighbour ({ob}) was stopped by the "
-                                      f"{payer.name} on {date_text(s.day)}; nothing remains owed on it."), out.msg
+                                      f"{payer.name} on {date_text(s.day)}; nothing more falls due on it. To ask "
+                                      f"for money that is not toward it, send the request without naming it."), out.msg
 
 
 @pytest.mark.parametrize("seed", [2, 3])

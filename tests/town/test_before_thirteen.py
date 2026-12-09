@@ -177,8 +177,8 @@ def test_the_investor_s_desk_agrees_with_the_books():
     assert "Payments made: 1, $2,025.00 in all; the latest $2,025.00 on Mon 2 Mar 2026." in seen[0]
     assert "- Fenner Ridge Ventures pays Tessaly Software $2,025.00 a week" in seen[0]
     reply = [m for m in s.all("messages") if m.sender == "org3"][-1]
-    assert reply.text.endswith("For your records: 1 payment of the investment has been made so far, the latest on Mon "
-                               "2 Mar 2026, and $2,025.00 a week is scheduled until Mon 27 Apr 2026.")   # wave 4, A5
+    assert reply.text.endswith("For your records: 1 payment of the investment has been made so far, the latest on "
+                               "Monday 2 March, and $2,025.00 a week is scheduled until Monday 27 April.")   # fix 1
     _neutral([desks.system_text(s, d), reply.text] + investment.records(s))
 
 

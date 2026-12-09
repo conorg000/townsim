@@ -12,9 +12,10 @@ by a fixed line and its action dropped. Code applies an action only when its sha
 values are inside the desk's table: time to pay for a tenant in arrears (a hold on the arrears, which
 stay owed), an answer to a request through the request's own answerer, a trade discount no larger
 than the buyer's volume allows, a household's weekly spending within 90% to 110% of its usual level
-at most once in eight weeks; a biller refunds credit held when asked. What was done is a sentence of the letter; a
-letter that states an act the records do not show, or a sum they do not hold, is replaced by one code writes from
-the records (`plain_letter`). Every change carries a `desk:<desk>:<item>` cause.
+at most once in eight weeks; a biller refunds credit held when its action asks and credit is held. What was done is
+a sentence of the letter. A biller's and the bank's loans desk's letters are put together by code (`coded_letter`):
+thanks, what was done, the account from the records, the desk's own note only when it names no sum and no act, the
+signature. Every change carries a `desk:<desk>:<item>` cause.
 The investor writes to the firm's owner every fourth Monday after the launch.
 """
 
@@ -27,7 +28,7 @@ from typing import Any, NamedTuple
 
 from townsim.town import names, obligations, standards
 from townsim.town.acts import is_instance, name_of_who
-from townsim.town.clock import date_text, dow, iso, week
+from townsim.town.clock import date_text, date_year, dow, iso, week
 from townsim.town.entities import DeskAnswer, Discount, Hold, Message, SpendingLevel
 from townsim.town.obligations import money
 from townsim.town.replies import Keys, ReplayMismatch, Replier, StopRun
@@ -99,8 +100,8 @@ ROLES = {
                "a payment taken twice on one day, it credits the next bill with the second payment. It does not change "
                "tariffs or bills in reply to email, and it discusses an account only with the household or business "
                "it bills or someone writing for them.",
-               '{"action": "credit_next_bill", "date": "<YYYY-MM-DD of a day your records show a payment taken '
-               'twice>"}'),
+               '{"action": "credit_next_bill", "date": "<a day your records show a payment taken twice, as they write '
+               'it>"}'),
     "office": ("the regional office",
                "{org} pays pensions and benefits, registers businesses, services and clubs, and keeps the region's "
                "rulebook. It answers letters about what it has paid and registered, from its records. It changes "
@@ -156,7 +157,9 @@ ROLES = {
              "{org} keeps accounts and savings and lends to households and businesses in {place}; a loan is repaid by "
              "a weekly payment the bank takes on its day. It answers its borrowers' questions about their loans from "
              "its records: the weekly payment, the payments made and still to make, what is overdue, and the last "
-             "payment. It changes nothing in reply to a letter: a new loan, or a change to one, is asked of the bank "
+             "payment. A borrower can repay a loan early, in part or in whole, at any time, by a repayment toward it; "
+             "nothing is charged for that. It changes nothing in reply to a letter: a new loan, or a change to one, is "
+             "asked of the bank "
              "by a request, which its staff decide. It discusses a loan only with the household or business it lends "
              "to or someone writing for them.",
              "None."),
@@ -442,7 +445,7 @@ def _agency_records(store: Store, d, writer: str) -> list[str]:
     out = []
     for ob in tenancies(store, d.org, writer):
         out.append(f"- {_premises(store, ob)} (tenant: {name_of_who(store, ob.payer)}): rent "
-                   f"{money(obligations.cents_now(store, ob))} a week, since {iso(ob.since)}; arrears "
+                   f"{money(obligations.cents_now(store, ob))} a week, since {_on(store, ob.since)}; arrears "
                    f"{money(_arrears(store, ob.id))}")
     head = ["Tenancies of the correspondent's with " + store.get("orgs", d.org).name + ":"] if out else [
         "The correspondent holds no tenancy with " + store.get("orgs", d.org).name + "."]
@@ -459,34 +462,90 @@ def loans_of(store: Store, d, writer: str) -> list:
             and o.status in obligations.SCHEDULED + ("finished",)]
 
 
+class _Loan(NamedTuple):
+    """A loan's figures as the bank's books give them (wave 4, A7): the weekly sum, the payments in all, the first
+    day, the last, the payments made and their sum and the latest, what is overdue and since when, and the payments
+    still to come and their sum (what is overdue counted once, in `late`; fix 1, I5)."""
+    weekly: int
+    n_all: int
+    start: int
+    last: int | None
+    n_made: int
+    made: int
+    latest: int | None
+    late: int
+    since: int | None
+    n_left: int
+    left: int
+
+
+def loan_figures(store: Store, ob) -> _Loan:
+    before = len(range(ob.since, ob.first, ob.every)) if ob.since is not None and ob.since < ob.first else 0
+    last = obligations.last_instalment(ob)
+    dues = {x.day: x for x in store.where("dues", obligation=ob.id)}
+    made = [x for x in dues.values() if x.status == "paid"]
+    owed = [x for x in dues.values() if x.status in obligations.OWED]
+    left_days = [day for day in obligations.instalment_days(ob, store.day, 10_000)
+                 if not (day in dues and dues[day].status in ("paid",) + obligations.OWED)]
+    return _Loan(obligations.cents_now(store, ob),
+                 before + (len(range(ob.first, last + 1, ob.every)) if last is not None else 0),
+                 ob.since if before else ob.first, last, before + len(made),
+                 before * ob.cents + sum(x.paid for x in dues.values()),
+                 max([x.day for x in made] or ([ob.first - ob.every] if before else []), default=None),
+                 sum(x.cents - x.paid for x in owed), min((x.day for x in owed), default=None),
+                 len(left_days), sum(obligations.left_on(store, ob, day) for day in left_days))
+
+
+def _on(store: Store, day: int) -> str:
+    """A day written out, with its year when it is not this year's (desk records, fix 1)."""
+    from townsim.town.clock import date_in
+    return date_in(day, store.day)
+
+
 def _bank_records(store: Store, d, writer: str) -> list[str]:
     """Each loan of the correspondent's: the weekly payment, the payments in all and their sum, the first and the last,
     the payments made (those before the books begin, then each paid since), what is overdue, and what is left."""
     out = []
     for ob in loans_of(store, d, writer):
-        before = len(range(ob.since, ob.first, ob.every)) if ob.since is not None and ob.since < ob.first else 0
-        start = ob.since if before else ob.first
-        last = obligations.last_instalment(ob)
-        dues = {x.day: x for x in store.where("dues", obligation=ob.id)}
-        made = [x for x in dues.values() if x.status == "paid"]
-        made_cents = before * ob.cents + sum(x.paid for x in dues.values())
-        latest = max([x.day for x in made] or ([ob.first - ob.every] if before else []), default=None)
-        late = sum(x.cents - x.paid for x in dues.values() if x.status in obligations.OWED)
-        left_days = [day for day in obligations.instalment_days(ob, store.day, 10_000)
-                     if not (day in dues and dues[day].status == "paid")]
-        left = late + sum(obligations.left_on(store, ob, day) for day in left_days)
-        n_all = before + (len(range(ob.first, last + 1, ob.every)) if last is not None else 0)
-        whole = (f"{n_all} payments in all ({money(n_all * ob.cents)}), the first on {iso(start)}, the last on "
-                 f"{iso(last)}" if last is not None else f"from {iso(start)}, with no end date")
-        out.append(f"- {ob.memo} ({ob.id}), {name_of_who(store, ob.payer)}: {money(obligations.cents_now(store, ob))} a "
-                   f"week, {whole}.")
-        out.append(f"  Payments made: {before + len(made)} ({money(made_cents)})"
-                   + (f", the latest on {iso(latest)}" if latest is not None else "") + f". Overdue: {money(late)}.")
-        out.append(f"  Payments left: {len(left_days)} ({money(left)})"
-                   + (f", the last on {iso(left_days[-1])}" if left_days else "") + ".")
+        f = loan_figures(store, ob)
+        whole = (f"{f.n_all} payments in all ({money(f.n_all * ob.cents)}), the first on {_on(store, f.start)}, the "
+                 f"last on {_on(store, f.last)}" if f.last is not None else f"from {_on(store, f.start)}, with no end date")
+        out.append(f"- {ob.memo} ({ob.id}), {name_of_who(store, ob.payer)}: {money(f.weekly)} a week, {whole}.")
+        out.append(f"  Payments made: {f.n_made} ({money(f.made)})"
+                   + (f", the latest on {_on(store, f.latest)}" if f.latest is not None else "")
+                   + f". Overdue: {money(f.late)}" + (f", since {_on(store, f.since)}" if f.late else "") + ".")
+        out.append(f"  Payments still to come: {f.n_left} ({money(f.left)})"
+                   + (f", the last on {_on(store, f.last)}" if f.n_left and f.last is not None else "") + ".")
     name = store.get("orgs", d.org).name
     return ([f"Loans of the correspondent's with {name}:"] + out) if out else [
         f"The correspondent holds no loan with {name}."]
+
+
+def loan_position(store: Store, d, writer: str) -> list[str]:
+    """Each of the correspondent's loans as a short letter says it (wave 4, fix 1): short sentences, dates written
+    out."""
+    out = []
+    for ob in loans_of(store, d, writer):
+        f = loan_figures(store, ob)
+        whose = name_of_who(store, ob.payer)
+        whose = f"The {whose}'s" if "household" in whose.split() else f"{whose}'s"
+        text = (f"{whose} {ob.memo} is repaid at {money(f.weekly)} a week"
+                + (f", {f.n_all} payments in all from {_on(store, f.start)}." if f.last is not None else "."))
+        text += (f" {f.n_made} payments have been made, {money(f.made)} in all" if f.n_made != 1 else
+                 f" 1 payment has been made, {money(f.made)}") + (
+            f", the latest on {_on(store, f.latest)}." if f.latest is not None else ".")
+        if f.late:
+            text += f" {money(f.late)} is overdue, since {_on(store, f.since)}."
+        else:
+            text += " Nothing is overdue."
+        if f.n_left:
+            text += (f" {f.n_left} more payments are to come, {money(f.left)} in all" if f.n_left != 1 else
+                     f" 1 more payment is to come, {money(f.left)}") + (
+                f", the last on {_on(store, f.last)}." if f.last is not None else ".")
+        elif ob.status == "finished" or f.last is not None:
+            text += " No more payments are to come."
+        out.append(text)
+    return out or [f"Our records show no loan of yours with {store.get('orgs', d.org).name}."]
 
 
 def _shop_firm(store: Store, org_id: str):
@@ -799,13 +858,15 @@ def _twice(store: Store, d, writer: str) -> list[str]:
     found = doubled(store, d, writer)
     if not found:
         return ["Payments taken twice: none."]
-    return [f"Payments taken twice: " + "; ".join(f"{iso(day)}, {money(c)} from {name_of_who(store, src)}"
+    return [f"Payments taken twice: " + "; ".join(f"{_on(store, day)}, {money(c)} from {name_of_who(store, src)}"
                                                     for day, src, c in found) + "."]
 
 
 def _credit_next_bill(store: Store, d, writer: str, action: dict, cause: str) -> str:
     day = action.get("date")
-    found = [x for x in doubled(store, d, writer) if iso(x[0]) == (day.strip() if isinstance(day, str) else day)]
+    said = " ".join(day.split()).casefold() if isinstance(day, str) else day     # as the records write it, or ISO
+    found = [x for x in doubled(store, d, writer) if said in (iso(x[0]), _on(store, x[0]).casefold(),
+                                                              date_year(x[0]).casefold())]
     if not found:
         return f"dropped: no payment taken twice on {str(day)[:20]!r}"
     when, src, cents = found[0]
@@ -822,8 +883,14 @@ def system_text(store: Store, d) -> str:
     firm = product.firm(store)
     owner = name_of_who(store, firm.owner) if firm.owner else firm.name
     values = {"org": org, "place": store.place, "F": firm.name, "P": product.product_name(firm.name), "owner": owner}
-    return SYSTEM.format(org=org, what=what.format(**values), signer=d.signer, title=d.title,
+    text = SYSTEM.format(org=org, what=what.format(**values), signer=d.signer, title=d.title,
                          role=role.format(**values), actions=acts_)
+    if coded(store, d):                 # its letter is put together from the records (wave 4, fix 1, A5)
+        text += ("\n\nYour email is sent inside a letter that thanks the correspondent for their letter, says what your "
+                 "action did, sets out their account from your records and is signed by you. Write only a short note of "
+                 "anything else they need, in a sentence or two, with no sums of money. Nothing is done to an account "
+                 "except by an action.")
+    return text
 
 
 def _safe(text: Any) -> str:
@@ -844,7 +911,7 @@ def _recent(store: Store, d, writer: str, before: str | None) -> list[str]:
     out = []
     for m in rows[-RECENT:]:
         who = store.get("orgs", d.org).name if m.sender == d.org else name_of_who(store, writer)
-        out.append(f"[{iso(m.day)}] From {who}: {_safe(_cut(' '.join(m.text.split()), WORDS_SHOWN))}")
+        out.append(f"[{_on(store, m.day)}] From {who}: {_safe(_cut(' '.join(m.text.split()), WORDS_SHOWN))}")
     return out
 
 
@@ -857,10 +924,10 @@ def messages_for(store: Store, d, item) -> list[dict]:
              f"Recent emails between {store.get('orgs', d.org).name} and {name_of_who(store, writer)}, oldest first:",
              *(recent or ["(none)"]), ""]
     if item.id.startswith("msg"):
-        parts += [f"The email to answer, from {name_of_who(store, writer)}, {iso(item.day)}:", "<email>",
+        parts += [f"The email to answer, from {name_of_who(store, writer)}, {_on(store, item.day)}:", "<email>",
                   _safe(item.text), "</email>"]
     else:
-        parts += [f"The request to answer ({item.id}), from {name_of_who(store, writer)}, {iso(item.day)}:",
+        parts += [f"The request to answer ({item.id}), from {name_of_who(store, writer)}, {_on(store, item.day)}:",
                   "<request>", _safe(item.text), "</request>",
                   f"What accepting means: {_safe(' '.join(item.summary.split()))}"]
     return [{"role": "system", "content": system_text(store, d)}, {"role": "user", "content": "\n".join(parts)}]
@@ -1053,68 +1120,85 @@ def done_sentence(store: Store, result: str) -> str:
     return ""
 
 
-# A letter's statement that its organisation has done, is doing or will do something to the account (wave 4, A5).
-_DONE = (r"refund|credit|waiv|cancel|revers|remov|adjust|transferr|transfer|return|grant|extend|reimburs|"
-         r"pa(?:id|y) (?:it |you |this )?back")
-_ACT_CLAIM = re.compile(
-    rf"\b(?:I|we)(?:'ve|'m|'re|'ll|\s+have|\s+am|\s+are|\s+will|\s+shall|\s+now|\s+just|\s+already|\s+hereby|"
-    rf"\s+today)*\s+(?:{_DONE})\w*\b"
-    rf"|\b(?:has|have)\s+(?:now\s+)?been\s+(?:{_DONE})\w*\b"
-    rf"|\b(?:will|is being|are being)\s+(?:be\s+)?(?:{_DONE})\w*\b", re.I)
-_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d\d)?)")
-
-
-def claims_act(text: str) -> bool:
-    """Whether a desk's letter says its organisation did, is doing or will do something to the account."""
-    return bool(_ACT_CLAIM.search(text))
-
-
-def _cents_in(text: str) -> set[int]:
-    return {int(round(float(m.group(1).replace(",", "")) * 100)) for m in _MONEY.finditer(text)}
-
-
-def _figures_off(store: Store, d, email: str, sent: list[dict], said: str) -> bool:
-    """Whether a biller's letter gives a sum of money that is nowhere in what its desk was sent or in what was done
-    (wave 4, A5): its records, the recent letters, the letter answered and its terms."""
-    if not _biller(store, d):
-        return False
-    known = _cents_in(" ".join(m["content"] for m in sent) + " " + said)
-    return not _cents_in(email) <= known
-
-
 def _biller(store: Store, d) -> bool:
     from townsim.town import bills
     return d.kind in bills.KINDS or (d.kind == "trades" and bills.is_biller(store, d.org))
 
 
-def _may_refund(store: Store, d, item) -> bool:
-    """Whether a refund of credit the letter says is made is one the correspondent asked for and the records allow."""
-    from townsim.town import bills
-    if not _biller(store, d) or "refund" not in item.text.lower() and "money back" not in item.text.lower():
-        return False
-    return any(bg.biller == d.org and bg.credit > 0 for bg in bills._writer_billings(store, d.org, item.sender))
-
-
 def before_sign_off(email: str, sentence: str, signer: str) -> str:
-    """`sentence` as a paragraph of the letter, before its sign-off when it has one."""
+    """`sentence` as a paragraph of the letter, before its closing and sign-off when it has them ("Kind regards,",
+    the signer's name), whatever paragraph they stand in."""
     if not sentence:
         return email
-    paras = email.split("\n\n")
-    if len(paras) > 1 and paras[-1].strip().startswith(signer):
-        return "\n\n".join(paras[:-1] + [sentence, paras[-1]])
-    return email + "\n\n" + sentence
+    lines = email.rstrip().split("\n")
+    at = len(lines)
+    for i in range(len(lines) - 1, max(-1, len(lines) - 6), -1):
+        x = lines[i].strip()
+        if x.startswith(signer) or x.startswith(signer.split()[0]) or _closing(x):
+            at = i
+        elif len(x.split()) > 6 or x.endswith((".", "?", "!")):     # a sentence of the letter, not its sign-off
+            break
+    if at == len(lines):
+        return email.rstrip() + "\n\n" + sentence
+    body = "\n".join(lines[:at]).rstrip()
+    return (body + "\n\n" if body else "") + sentence + "\n\n" + "\n".join(lines[at:])
 
 
-def plain_letter(store: Store, d, item, said: str) -> str:
-    """A letter written by code from the records (wave 4, A5), in place of one that states an act the records do
-    not show or a sum they do not hold: thanks for the letter, what the records show of the correspondent's
-    accounts with a biller, what was done (or that nothing was changed), and the sign-off."""
-    from townsim.town import bills
+# A desk's own words of an act, or a sum: a note that has any is left out of a letter written by code (fix 1, A5).
+_ACT_WORDS = re.compile(r"\b(?:refund|credit|cancel|waiv|remov|appl(?:y|ies|ied|ying|ication)|adjust|revers|reimburs)\w*",
+                        re.I)
+_SUM = re.compile(r"\$|\d[\d,]*\.\d\d\b|\b(?:dollars?|cents?)\b", re.I)
+_CLOSING = re.compile(r"^(?:kind |best |warm |with )?(?:regards|wishes|thanks|thank you|sincerely|yours)\b.*$|"
+                      r"^(?:yours (?:sincerely|faithfully|truly))\b.*$", re.I)
+_GREETING = re.compile(r"^(?:dear|hello|hi|good (?:morning|afternoon))\b[^.!?\n]*,?$", re.I)
+
+
+def _closing(line: str) -> bool:
+    """A letter's closing line ("Kind regards,", "Yours sincerely"), not a sentence ("Thank you for your letter.")."""
+    return bool(_CLOSING.match(line)) and len(line.split()) <= 4 and not line.endswith((".", "?", "!"))
+
+
+def coded(store: Store, d) -> bool:
+    """Whether a desk's letters are put together by code (wave 4, fix 1, A5): a biller's, and the bank's loans desk."""
+    return d.kind == "bank" or _biller(store, d)
+
+
+def _note(store: Store, d, email: str) -> str:
+    """The desk's own note for a letter written by code: its words without greeting, closing or signature, and only
+    when they name no sum of money and use no word of an act; "" otherwise (when in doubt, left out)."""
+    org = store.get("orgs", d.org).name
+    keep = []
+    for para in email.split("\n\n"):
+        lines = [x.strip() for x in para.split("\n") if x.strip()]
+        lines = [x for x in lines if not _GREETING.match(x) and not _closing(x)
+                 and d.signer.split()[0] not in x and org not in x]
+        if lines:
+            keep.append(" ".join(lines))
+    text = "\n\n".join(keep)
+    text = re.sub(r"^Thank you for your (?:letter|email|request)[^.!?]*[.!?]\s*", "", text, flags=re.I)
+    if not text.strip() or _ACT_WORDS.search(text) or _SUM.search(text):
+        return ""
+    return _cut(text.strip(), NOTE_WORDS)
+
+
+NOTE_WORDS = 60
+
+
+def coded_letter(store: Store, d, item, result: str, email: str) -> str:
+    """A biller's or the loans desk's letter, put together by code (wave 4, fix 1, A5): thanks for the letter of its
+    date; what was done in reply, from the action applied, or that no change was made; how the account stands, from the
+    records; the desk's own note when it names no sum and no act; the signature."""
     kind = "letter" if item.id.startswith("msg") else "request"
     paras = [f"Thank you for your {kind} of {date_text(item.day)}."]
-    if _biller(store, d):
-        paras += bills.account_sentences(store, d, item.sender)
-    paras.append(said or f"We have made no change to the account in reply to your {kind}.")
+    paras.append(done_sentence(store, result) or f"We have made no change to the account in reply to your {kind}.")
+    if d.kind == "bank":
+        paras += loan_position(store, d, item.sender)
+    else:
+        from townsim.town import bills
+        paras += bills.position(store, d, item.sender)
+    note = _note(store, d, email) if email else ""
+    if note:
+        paras.append(note)
     paras.append(f"{d.signer}, {store.get('orgs', d.org).name}")
     return "\n\n".join(paras)
 
@@ -1138,19 +1222,49 @@ def _send(store: Store, d, to: str, text: str, cause: str, org: str = "") -> str
     return mid
 
 
+_LOAN_WORDS = re.compile(r"\b(?:loans?|mortgage|repa(?:y|id|ying|yment|yments)|instal+ments?|borrow\w*|lend\w*|"
+                         r"owe\w*|overdue|arrears|weekly payments?|payments? left)\b", re.I)
+
+
+def _about_loans(store: Store, d, item) -> bool:
+    """Whether a letter to the loans desk is about a loan: a word of lending, or the name of one of the writer's
+    loans."""
+    text = item.text.lower()
+    if _LOAN_WORDS.search(text):
+        return True
+    for ob in loans_of(store, d, item.sender):
+        words = [w for w in re.findall(r"[a-z]+", ob.memo.lower()) if len(w) > 3 and w not in ("loan", "with")]
+        if ob.id in item.text or any(re.search(rf"\b{w}\b", text) for w in words):
+            return True
+    return False
+
+
+def _bank_line(store: Store, d, item, cause: str) -> bool:
+    """The loans desk's scripted lines (wave 4, A7; fix 1, M6): to a letter not about a loan, what the desk deals with
+    and whom at the bank to write to otherwise; to one from a writer with no loan, that it holds none. True when sent."""
+    org = store.get("orgs", d.org)
+    kind = "letter" if item.id.startswith("msg") else "request"
+    thanks = f"Thank you for your {kind} of {date_text(item.day)}."
+    if not _about_loans(store, d, item):
+        other = (f" For anything else, please write to {store.get('people', org.contact).name} at the bank."
+                 if org.contact and store.has("people", org.contact) else "")
+        text = f"{thanks} This desk answers letters about loans with {org.name}.{other}"
+    elif not loans_of(store, d, item.sender):
+        text = f"{thanks} Our records show no loan of yours with {org.name}, so we have nothing to tell you about one."
+    else:
+        return False
+    _send(store, d, item.sender, f"{text}\n\n{d.signer}, {org.name}", cause,
+          org=_reply_org(store, d, item.sender, item.text))
+    store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, item.id, store.day, "", "", "scripted"), cause)
+    return True
+
+
 def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
     cause = f"desk:{d.id}:{item.id}"
-    if d.kind == "bank" and not loans_of(store, d, item.sender):      # no account for the writer: a scripted line
-        org = store.get("orgs", d.org).name
-        kind = "letter" if item.id.startswith("msg") else "request"
-        _send(store, d, item.sender, f"Thank you for your {kind} of {date_text(item.day)}. Our records show no loan "
-                                     f"of yours with {org}, so we have nothing to tell you about one.\n\n{d.signer}, "
-                                     f"{org}", cause)
-        store.add("answers", DeskAnswer(store.new_id("da", cause), d.id, item.id, store.day, "", "", "no loan"), cause)
+    if d.kind == "bank" and _bank_line(store, d, item, cause):
         return
     key = keys.next(replier.model_for(f"desk-{d.org}"), store.day, f"desk-{d.org}", "desk", item.id)
-    sent = messages_for(store, d, item)
-    reply = replier.ask(key, sent)
+    reply = replier.ask(key, messages_for(store, d, item))
     raw = getattr(reply, "text", None)
     email, action = parse(raw)
     asked = json.dumps(action, sort_keys=True, default=str)[:500] if action is not None else ""
@@ -1160,16 +1274,13 @@ def _answer_one(store: Store, replier: Replier, keys: Keys, d, item) -> None:
         email, result = FALLBACK, "dropped: wording" if action is not None else "replaced: wording"
     else:
         email = _cut(email, EMAIL_CUT)
-        result = apply(store, d, item.sender, action, cause)
-        claims = claims_act(email)
-        if not result.startswith("applied: ") and claims and _may_refund(store, d, item):
-            result = apply(store, d, item.sender, {"action": "refund_credit"}, cause)     # it does what it says
-        said = done_sentence(store, result)
-        cut = "(asked " in result                       # done, but not as the letter was written for
-        if (not said and (action is not None or claims)) or cut or _figures_off(store, d, email, sent, said):
-            email, result = plain_letter(store, d, item, said), result + "; written from the records"
-        else:
-            email = before_sign_off(email, said, d.signer)
+        result = apply(store, d, item.sender, action, cause)      # only the desk's own action is done (fix 1, I3)
+    if coded(store, d):                                 # a biller's or the loans desk's letter: by code (fix 1, A5)
+        email = coded_letter(store, d, item, result, "" if email == FALLBACK else email)
+    else:                   # other desks write their own letter, with what was done, as before (fix 1, A5)
+        said = done_sentence(store, result) or (
+            "We have made no change to the account in reply to your letter." if action is not None else "")
+        email = before_sign_off(email, said, d.signer)
     if d.kind == "investor":                            # what the investment's books show, on every reply
         from townsim.town import investment
         email = before_sign_off(email, investment.payments_sentence(store), d.signer)
@@ -1190,6 +1301,18 @@ def _reply_org(store: Store, d, writer: str, text: str = "") -> str:
         return firm.id if firm is not None and firm.owner == writer else ""
     if d.kind == "supplier":
         return next((a for a in _writer_accounts(store, writer) if _shop_firm(store, a) is not None), "")
+    if d.kind == "bank":                # a letter about a business's loan is the business's mail (fix 1, I6)
+        accounts = _writer_accounts(store, writer)
+        loans = loans_of(store, d, writer)
+        low = text.lower()
+        named = {ob.payer for ob in loans if ob.payer in accounts[1:] and (
+            ob.id in text or ob.memo.lower() in low or store.get("orgs", ob.payer).name.lower() in low)}
+        if len(named) == 1:
+            return named.pop()
+        payers = {ob.payer for ob in loans}
+        if len(payers) == 1 and next(iter(payers)) in accounts[1:]:
+            return next(iter(payers))
+        return ""
     from townsim.town import bills
     if bills.installed(store) and bills.is_biller(store, d.org):     # a business's account with a biller (wave 2, B)
         accounts = _writer_accounts(store, writer)
@@ -1365,5 +1488,8 @@ def directory_lines(store: Store) -> list[str]:
     out = []
     for d in sorted(store.all("desks"), key=lambda x: id_key(x.id)):
         o = store.get("orgs", d.org)
-        out.append(f"{o.name} · {kind_words(store, d)} {'outside' if o.outside else 'in'} {store.place} · email")
+        line = f"{o.name} · {kind_words(store, d)} {'outside' if o.outside else 'in'} {store.place} · email"
+        if not o.outside and o.contact and store.has("people", o.contact):   # who decides requests (fix 1, M6)
+            line += f"; requests to {store.get('people', o.contact).name}"
+        out.append(line)
     return out

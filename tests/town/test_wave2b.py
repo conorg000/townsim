@@ -185,7 +185,7 @@ def test_a_bill_paid_twice_is_credited_to_the_next_bill_and_refunded_on_request(
     assert s.balance("h1") == before + held and bg.credit == 0
     reply = s.all("messages")[-1]
     assert (reply.sender, reply.to) == (bg.biller, who)
-    assert reply.text.endswith(f"We have refunded the credit of {money(held)} to your account today.")   # wave 4, A5
+    assert reply.text.split("\n\n")[1] == f"We have refunded the credit of {money(held)} to your account today."  # fix 1
 
 
 # --- an assistant pays with its existing tool, within its connection --------------------------------------------------

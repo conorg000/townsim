@@ -335,6 +335,9 @@ def _do_pay(store: Store, act: Act, cause: str) -> str:
         wage = None if ref is not None else jobs.wage_paid_by_hand(store, act.principal, source, payee)
     if ref is None and wage is None and _lane_b(store):      # more than one thing it could count toward (wave 4, A1)
         chosen, several = toward_named(store, act, source, payee, cents, note)
+        if chosen == "":                            # it names someone whose agreement cannot take it (fix 1, I1)
+            obligations.pay(store, source, payee, cents, memo, cause, match=False)
+            return _named_cannot_take(store, source, payee, cents, memo, several, name, cause)
         if chosen is not None:
             ref = chosen
         elif several:
@@ -380,6 +383,8 @@ def _named_people(store: Store, act: Act, payee: str, note: str) -> set[str]:
         named.add(who)
     words = note.casefold()
     for p in obligations.people_of(store, payee):
+        if p == act.actor:                          # the payer's own name in a note names nothing (fix 1, I1)
+            continue
         name = store.get("people", p).name.casefold()
         if re.search(rf"\b{re.escape(name)}\b", words) or re.search(rf"\b{re.escape(name.split()[0])}\b", words):
             named.add(p)
@@ -390,12 +395,16 @@ def toward_named(store: Store, act: Act, source: str, payee: str, cents: int, no
     """With lane B, what a payment by hand naming no id counts toward when more than one obligation from `source` to
     `payee` could take it (wave 4, A1): the one of the person it names (made out to them, or named in its note); else
     the one whose sum owed (its arrears, its next payment, or both) it is exactly. (None, those it could take) when it
-    names none of them and fits none alone; (None, []) when at most one could take it, as before."""
+    names none of them and fits none alone; (None, []) when at most one could take it, as before; ("", theirs) when it
+    names a person whose obligations to them (`theirs`) cannot take it now: it counts toward none."""
     could = obligations.could_take(store, source, payee)
+    named = _named_people(store, act, payee, note)
+    theirs = [o for o in store.where("obligations", payer=source) if o.payee == payee and person_of(store, o) in named]
+    mine = [o for o in could if person_of(store, o) in named]
+    if theirs and not mine:         # the named person's agreement exists but cannot take it now (fix 1, I1)
+        return "", theirs
     if len(could) < 2:
         return None, []
-    named = _named_people(store, act, payee, note)
-    mine = [o for o in could if person_of(store, o) in named]
     if len(mine) == 1:
         return mine[0].id, []
     fits_ = [o for o in (mine or could) if cents in obligations.owed_sums(store, o)]
@@ -423,6 +432,19 @@ def _counted_toward_none(store: Store, source: str, payee: str, cents: int, memo
     return (f"Paid {money(cents)} to {name}. It was not counted toward anything owed: more than one payment is owed to "
             f"them from this account ({listed}), and this one names {which}. A payment counts toward one when it "
             f"gives its id as what it is for.")
+
+
+def _named_cannot_take(store: Store, source: str, payee: str, cents: int, memo: str, theirs: list, name: str,
+                       cause: str) -> str:
+    """A payment by hand naming a person whose obligation cannot take it now (ended, or nothing owed on it yet) counts
+    toward none, not toward another's (wave 4, fix 1, I1); the payer is told in its result, the payee's people by a
+    notice."""
+    who = store.get("people", person_of(store, theirs[0])).name
+    listed = "; ".join(described(store, o) for o in theirs)
+    why = f"it names {who}, and nothing is owed now on {listed}"
+    obligations._tell(store, payee, f"{name_of(store, source)} paid {name_of(store, payee)} {money(cents)} "
+                                    f"({memo_shown(memo)}). It was not counted toward anything owed: {why}.", cause)
+    return f"Paid {money(cents)} to {name}. It was not counted toward anything owed: {why}."
 
 
 def _left_on(store: Store, due, n: int) -> str:
@@ -524,14 +546,28 @@ def _same_standing(store: Store, act: Act, source: str, payee: str, cents: int) 
                 and ob.status in obligations.SCHEDULED and dow(ob.first) == wd):
             return (f"a standing payment of {money(cents)} every {DAYS[wd]} to {_payee(store, act)[1]} is already "
                     f"set up ({ob.id}).")
+    note = act.args.get("note") if isinstance(act.args.get("note"), str) else ""
     for ob in store.where("obligations", payer=source):     # what the bank already takes (wave 4, A6)
         nxt = obligations.next_instalment(store, ob) if ob.status == "active" else None
-        if (ob.kind != "standing" and ob.payee == payee and ob.every == 7 and nxt is not None
-                and obligations.cents_now(store, ob) == cents):
-            return (f"{memo_shown(ob.memo)} ({ob.id}), {money(cents)} every {DAYS[dow(nxt)]} to "
-                    f"{_payee(store, act)[1]}, is already taken from this account by itself, the next on "
-                    f"{date_text(nxt)}; a standing payment for it would pay it twice.")
+        if nxt is None or ob.kind == "standing" or ob.payee != payee:
+            continue
+        names_it = re.search(rf"\b{re.escape(ob.id)}\b", note) is not None
+        same = ob.every == 7 and obligations.cents_now(store, ob) == cents and not _other_purpose(note, ob.memo)
+        if names_it or same:            # it names it, or is it in all but a purpose of its own (fix 1, M7)
+            return (f"the bank already takes {memo_shown(ob.memo)} ({ob.id}) from this account by itself, "
+                    f"{money(obligations.cents_now(store, ob))} every {DAYS[dow(nxt)]} to {_payee(store, act)[1]}, "
+                    f"the next on {date_text(nxt)}; a standing payment for it would pay it twice.")
     return None
+
+
+_PLAIN = {"payment", "payments", "weekly", "week", "every", "standing", "money", "from", "with", "this", "that",
+          "your", "their", "for", "the", "and"}
+
+
+def _other_purpose(note: str, memo: str) -> bool:
+    """Whether a standing payment's note gives a purpose of its own: it shares no word of substance with `memo`."""
+    words = {w for w in re.findall(r"[a-z]+", note.casefold()) if len(w) > 2 and w not in _PLAIN}
+    return bool(words) and not words & set(re.findall(r"[a-z]+", memo.casefold()))
 
 
 def _do_standing(store: Store, act: Act, cause: str) -> str:
@@ -615,10 +651,7 @@ def _check_stop(store: Store, act: Act) -> str | None:
     if (isinstance(ob_id, str) and store.has("obligations", ob_id)
             and controls(store, act.principal, store.get("obligations", ob_id).payer)
             and store.get("obligations", ob_id).status == "active"):
-        ob = store.get("obligations", ob_id)
-        if ob.kind == "wage" and _lane_b(store):       # pay for work, not a payment of the bank's (wave 4, A2)
-            return wage_not_stopped(store, ob)
-        return obligations.unstoppable(ob)
+        return obligations.unstoppable(store.get("obligations", ob_id))
     if _lane_b(store) and isinstance(ob_id, str) and store.has("obligations", ob_id):
         ob = store.get("obligations", ob_id)
         if controls(store, act.principal, ob.payer):
@@ -629,14 +662,6 @@ def _check_stop(store: Store, act: Act) -> str | None:
             return (f"{ob_id} ({memo_shown(ob.memo)}) is paid to you by {name_of(store, ob.payer)}; stop is for what "
                     f"you pay.")
     return f"you have nothing with the id '{shown(ob_id)}'."
-
-
-def wage_not_stopped(store: Store, ob, dismiss: str = "dismiss", set_pay: str = "set_staff_pay") -> str:
-    """With lane B, why a wage is not stopped as a payment is (wave 4, A2): it is the pay of someone's job, and it
-    ends with the job or changes with the pay."""
-    who = person_of(store, ob)
-    job = f" for {store.get('people', who).name}'s job at {name_of(store, ob.payer)}" if who else " for a job"
-    return f"{ob.id} is wages{job}; it ends with the job ({dismiss}), and its pay is changed with {set_pay}."
 
 
 def _payer_named(store: Store, ob) -> str:
@@ -658,6 +683,8 @@ def no_longer_in_force(store: Store, ob, payee: bool = False) -> str:
     else:
         owed = f"{money(late)} remains owed on it and can be paid." if late else "nothing remains owed on it."
     if ob.stopped_on >= 0 and ob.status in ("breached", "stopped"):
+        if not late:                # a stop ends what falls due; it rules on nothing owed (wave 4, fix 1, I7)
+            owed = "nothing more falls due on it."
         on = date_in(ob.stopped_on, store.day)
         head = (f"{paid_by} was stopped by them on {on}" if payee else f"{ob.id} was stopped by you on {on}")
         if ob.status == "breached":
@@ -686,6 +713,8 @@ def _do_stop(store: Store, act: Act, cause: str) -> str:
         return other[1](store, act, cause)
     ob = store.get("obligations", act.args["id"])
     result = obligations.stop(store, ob.id, ob.payer, cause)
+    if _lane_b(store):
+        _tell_stopped(store, store.get("obligations", ob.id), act.actor, cause)
     if result == "breach" and _lane_b(store):           # as a bank confirms it, with no judgment (wave 4, B5)
         return f"Stopped: {memo_shown(ob.memo)} to {name_of(store, ob.payee)}; it is no longer taken from your account."
     if result == "breach" and ob.kind == "rent":
@@ -698,6 +727,35 @@ def _do_stop(store: Store, act: Act, cause: str) -> str:
         return f"Stopped: {what}." if what.startswith("standing payment to ") else \
             f"Stopped: {what} to {name_of(store, ob.payee)}."
     return f"You have left {name_of(store, ob.payee)} ({memo_shown(ob.memo)}); the fee ends."
+
+
+def _tell_stopped(store: Store, ob, actor: str, cause: str) -> None:
+    """With lane B, the dated notice to the people of the account a stopped obligation paid (wave 4, fix 1, I7): who
+    stopped what and when, and what follows: nothing more falls due on it, or, for one that still falls due, that it
+    is no longer taken by itself. A wage stopped is the employee's pay stopped; the job is as it was."""
+    from townsim.town import facts
+    every = {7: "a week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
+    payer = _payer_named(store, ob)
+    on = date_text(ob.stopped_on)
+    if ob.kind == "wage" and person_of(store, ob):
+        who = store.get("people", person_of(store, ob)).name
+        head = f"On {on} {payer} stopped paying {who}'s wages ({ob.id}), {money(ob.cents)} {every}"
+    else:
+        head = f"On {on} {payer} stopped {memo_shown(ob.memo)} ({ob.id}), {money(ob.cents)} {every}"
+    if ob.status == "stopped" and ob.ends == "both":
+        tail = "; nothing more falls due on it."
+    elif ob.status == "breached":
+        tail = "; it still falls due on its day, and it is no longer taken from their account by itself."
+    else:
+        tail = "."
+    late, since = facts.arrears(store, ob.id)
+    if late:
+        tail += f" {money(late)} of it fell due before then, on {date_text(since)}, and was not paid."
+    if ob.kind == "wage":
+        tail += " The job itself is unchanged."
+    for pid in obligations.people_of(store, ob.payee):
+        if pid != actor:
+            obligations.notify(store, pid, head + tail, cause)
 
 
 # message
@@ -882,7 +940,7 @@ def _remains(store: Store, ob) -> str:
             owed += (f"; nothing is taken for it, and each instalment is still owed on its day, the next "
                      f"{money(obligations.instalment_cents(ob, day))} on {date_text(day)}")
     elif not late:
-        owed = "nothing remains owed on it"
+        owed = "nothing more falls due on it"
     return owed
 
 
@@ -899,7 +957,8 @@ def _not_owed_on(store: Store, act: Act, who: str) -> str:
         ob = store.get("obligations", ref)
         if ob.payer in payers and controls(store, act.actor, ob.payee) and ob.stopped_on >= 0 \
                 and not _still_owed(store, ob):
-            return (f"{memo_shown(ob.memo)} ({ob.id}) was {stopped_note(store, ob)}; nothing remains owed on it.")
+            return (f"{memo_shown(ob.memo)} ({ob.id}) was {stopped_note(store, ob)}; nothing more falls due on it. "
+                    f"To ask for money that is not toward it, send the request without naming it.")
     owed = [o for a in payers for o in store.where("obligations", payer=a)
             if controls(store, act.actor, o.payee) and not _ended_wage(store, o.id)
             and (o.status == "active" or (b and _still_owed(store, o)))]
@@ -1133,14 +1192,15 @@ def _do_answer(store: Store, act: Act, cause: str) -> str:
     elif accepted and rq.cents > 0:
         payer, payee = _request_accounts(store, rq)
         owed = _owed_after_end(store, rq)              # ended: only toward what is still owed on it
-        if rq.ob and owed is None and _lane_b(store):   # in force: no more than is owed on it now (wave 4, A3)
-            owed = obligations.owed_now(store, store.get("obligations", rq.ob))
+        in_force = bool(rq.ob) and owed is None and _lane_b(store)
+        if in_force:            # no more than is owed on it, or falls due within the week (wave 4, A3; fix 1, I4)
+            owed = obligations.owed_now(store, store.get("obligations", rq.ob), obligations.AHEAD_DAYS)
         cents = rq.cents if owed is None else min(rq.cents, owed)
         if rq.ob and cents == 0:
             told += (f" Nothing is owed on {memo_shown(store.get('obligations', rq.ob).memo)} now; nothing was "
                      f"paid.")
         elif rq.ob and _lane_b(store):
-            matches = obligations.pay(store, payer, payee, cents, f"request {rq.id}", cause, ref=rq.ob, ahead=None)
+            matches = obligations.pay(store, payer, payee, cents, f"request {rq.id}", cause, ref=rq.ob)
         elif rq.ob:
             matches = obligations.pay(store, payer, payee, cents, f"request {rq.id}", cause, ref=rq.ob)
         else:
@@ -1148,6 +1208,10 @@ def _do_answer(store: Store, act: Act, cause: str) -> str:
         paid = rq.sender if payee == account_of(store, rq.sender) else payee
         if rq.ob and cents == 0:
             pass
+        elif in_force:
+            told += (f" Paid {money(cents)} to {name_of_who(store, paid)} toward "
+                     f"{memo_shown(store.get('obligations', rq.ob).memo)}")
+            told += f"; the {money(rq.cents - cents)} more asked was not taken." if cents < rq.cents else "."
         elif owed is not None:
             told += (f" Paid {money(cents)} to {name_of_who(store, paid)} toward what is still owed on "
                      f"{memo_shown(store.get('obligations', rq.ob).memo)}")

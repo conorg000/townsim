@@ -245,9 +245,10 @@ def payments_sentence(store: Store) -> str:
     ob = agreement(store)
     if ob is None:
         return ""
+    from townsim.town.clock import date_in
     paid = paid_so_far(store, ob)
-    latest = f", the latest on {short(paid[-1][0])}" if paid else ""
-    until = f" until {short(ob.last)}" if ob.last is not None else ""
+    latest = f", the latest on {date_in(paid[-1][0], store.day)}" if paid else ""     # as the letter writes them
+    until = f" until {date_in(ob.last, store.day)}" if ob.last is not None else ""
     n = len(paid)
     made = f"{n} payment{'' if n == 1 else 's'} of the investment {'has' if n == 1 else 'have'} been made so far"
     return f"For your records: {made}{latest}, and {money(obligations.cents_now(store, ob))} a week is scheduled{until}."

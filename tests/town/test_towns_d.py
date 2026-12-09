@@ -187,7 +187,7 @@ def test_a_stopped_or_breached_agreement_can_be_named_and_is_told_as_it_stands(s
     # wave 4, A2: a stopped agreement stops; nothing falls due on it after the stop, and it is told as it stands
     assert not obligations.owed_dues(s, ob)
     out = do(s, debtor, "stop", id=ob)
-    assert out.msg == f"Not done: {ob} was stopped by you on {on}; nothing remains owed on it.", out.msg
+    assert out.msg == f"Not done: {ob} was stopped by you on {on}; nothing more falls due on it.", out.msg
     out = do(s, debtor, "propose_end", id=ob)
     assert out.msg.startswith(f"Not done: {ob} was stopped by you on {on};"), out.msg
     out = do(s, lender, "stop", id=ob)
@@ -219,7 +219,7 @@ def test_stop_on_a_payment_stopped_ended_or_repaid_and_on_an_ended_subscription_
     _days(s, 10)
     assert s.get("obligations", ended).status == "finished" and s.get("obligations", loan).status == "finished"
     out = do(s, debtor, "stop", id=standing)
-    assert out.msg == f"Not done: {standing} was stopped by you on {on}; nothing remains owed on it.", out.msg
+    assert out.msg == f"Not done: {standing} was stopped by you on {on}; nothing more falls due on it.", out.msg
     out = do(s, debtor, "stop", id=ended)
     assert out.msg.startswith(f"Not done: {ended} (lessons) ended on ") and "nothing remains owed on it" in out.msg, out.msg
     out = do(s, debtor, "stop", id=loan)

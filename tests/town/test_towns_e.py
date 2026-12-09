@@ -123,7 +123,7 @@ def test_the_one_who_is_paid_is_told_what_a_stopped_agreement_is_as_the_payer_is
     _days(s, 15)
     # wave 4, A2: a stopped agreement stops; the payee is told so as the payer is, with nothing left owed on it
     head = (f"{ob} (club membership), paid to you by the {s.get('households', payer.id).name}, was stopped "
-            f"by them on {on}; nothing remains owed on it.")
+            f"by them on {on}; nothing more falls due on it.")
     for op in ("propose_end", "stop"):
         out = do(s, lender, op, id=ob)
         assert not out.ok and out.msg.startswith(f"Not done: {head}"), (op, out.msg)

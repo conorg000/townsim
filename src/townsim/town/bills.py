@@ -1069,7 +1069,7 @@ def records(store: Store, d, writer: str) -> list[str]:
         who = obligations.name_of(store, bg.account)
         if bg.kind == "insurance":
             head = (f"- Policy {bg.number}, {bg.what} for {who}: premium {money(bg.cents)} a year; "
-                    + (f"renews {iso(bg.renews)}" if bg.status == "active" else "ended"))
+                    + (f"renews {_when(store, bg.renews)}" if bg.status == "active" else "ended"))
             if bg.switch:
                 head += f"; moves to {_org_name(store, bg.switch)} at renewal"
         elif bg.every:
@@ -1079,17 +1079,17 @@ def records(store: Store, d, writer: str) -> list[str]:
         out.append(head + f"; credit held {money(bg.credit)}.")
         for b in [b for b in store.all("bills") if b.billing == bg.id][-SHOWN:]:
             state = {"open": f"unpaid, {money(owed(b))} owed", "cancelled": "cancelled"}.get(
-                b.status, f"paid {money(b.paid)} on {iso(b.paid_on)}" if b.paid else "paid from credit")
+                b.status, f"paid {money(b.paid)} on {_when(store, b.paid_on)}" if b.paid else "paid from credit")
             fee = f"; late fee {money(b.fee)}" if b.fee else ""
             rem = f"; reminders sent {b.reminders}" if b.reminders else ""
-            out.append(f"  - {b.ref}, issued {iso(b.issued)}, {b.what}: {money(b.cents)}"
-                       + (f", less credit {money(b.credit)}" if b.credit else "") + f", due {iso(b.due)}; {state}{fee}{rem}.")
+            out.append(f"  - {b.ref}, issued {_when(store, b.issued)}, {b.what}: {money(b.cents)}"
+                       + (f", less credit {money(b.credit)}" if b.credit else "") + f", due {_when(store, b.due)}; {state}{fee}{rem}.")
         out += _history(store, bg)
     accounts = _accounts_of_writer(store, writer)
     for sv in store.all("services"):    # work done or visits made whose bill has not yet gone (F2)
         if sv.biller == d.org and sv.account in accounts and not sv.bill:
             out.append(f"- On record, not yet billed: {event_line(store, sv)}; {money(sv.cents)}, billed "
-                       f"{iso(sv.bill_on)}.")
+                       f"{_when(store, sv.bill_on)}.")
     head = [f"Accounts and policies of the correspondent's with {_org_name(store, d.org)}:"] if out else [
         f"The correspondent holds no account or policy with {_org_name(store, d.org)}."]
     for bg in rows:                     # an insurer knows nothing of cover held elsewhere: only what it would quote
@@ -1139,18 +1139,21 @@ def _history(store: Store, bg: Billing) -> list[str]:
     """What the records show of `bg`'s payments and credit (wave 4, A5): each payment received, with who paid it and
     what of it was held as credit; where credit was used (which bill, when); each refund of credit."""
     out = []
-    for r in received(store, bg):
+    got = received(store, bg)
+    if len(got) > LETTER_BILLS:                 # the last three and a count of the earlier (fix 1, M5)
+        out.append(f"  - {len(got) - LETTER_BILLS} earlier payments received, not listed.")
+    for r in got[-LETTER_BILLS:]:
         who = f", paid by {r.by}" if r.by else ""
         quoting = f", quoting {r.ref}" if r.ref else ""
         held = ("; held as credit, as nothing was then owed" if r.credit == r.cents else
                 f"; {money(r.credit)} of it held as credit" if r.credit else "; counted toward what was owed")
-        out.append(f"  - Payment received {iso(r.day)}: {money(r.cents)} from the {_account(store, r.src)}"
+        out.append(f"  - Payment received {_when(store, r.day)}: {money(r.cents)} from the {_account(store, r.src)}"
                    f"{who}{quoting}{held}.")
     for b in store.all("bills"):
         if b.billing == bg.id and b.credit:
-            out.append(f"  - Credit used {iso(b.issued)}: {money(b.credit)} of it taken off {b.ref} when it was issued.")
+            out.append(f"  - Credit used {_when(store, b.issued)}: {money(b.credit)} of it taken off {b.ref} when it was issued.")
     for day, cents in refunds(store, bg):
-        out.append(f"  - Credit refunded {iso(day)}: {money(cents)} to the {_account(store, bg.account)}.")
+        out.append(f"  - Credit refunded {_when(store, day)}: {money(cents)} to the {_account(store, bg.account)}.")
     return out
 
 
@@ -1159,33 +1162,77 @@ def _account(store: Store, account: str) -> str:
     return f"{obligations.name_of(store, account)} account"
 
 
-def account_sentences(store: Store, d, writer: str) -> list[str]:
-    """The correspondent's accounts with the biller in ordinary sentences, for a letter written from the records
-    (wave 4, A5): its bills, the payments received, where credit went, and the credit held now."""
+LETTER_BILLS = 3                        # bills a letter's account position gives; earlier ones are counted (fix 1)
+
+
+def _when(store: Store, day: int) -> str:
+    """A day written out as a letter writes it, with its year when it is not this year's."""
+    from townsim.town.clock import date_in
+    return date_in(day, store.day)
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def position(store: Store, d, writer: str) -> list[str]:
+    """How the correspondent's accounts with the biller stand, as a short letter says it (wave 4, fix 1, A5): one
+    paragraph an account, short sentences in date order, dates written out; the last three bills, the payments,
+    credit and refunds that touch them, a count of earlier bills, then what is owed and the credit held now."""
     out = []
     for bg in [bg for bg in _writer_billings(store, d.org, writer) if bg.biller == d.org]:
-        parts = []
-        for b in [b for b in store.all("bills") if b.billing == bg.id][-SHOWN:]:
-            if b.status == "open":
-                state = f"{money(owed(b))} is owed on it, due {date_text(b.due)}"
-            elif b.status == "cancelled":
-                state = "it was cancelled"
-            elif b.paid:
-                state = f"it was paid on {date_text(b.paid_on)}"
-            else:
-                state = "the credit on the account paid it"
-            less = f", less {money(b.credit)} of credit taken off it" if b.credit else ""
-            parts.append(f"bill {b.ref} of {date_text(b.issued)} was for {money(b.cents)}{less}, and {state}")
-        for r in received(store, bg):
-            who = f" by {r.by}" if r.by else ""
-            held = (" and held as credit, as nothing was then owed" if r.credit == r.cents else
-                    f", {money(r.credit)} of it held as credit" if r.credit else "")
-            parts.append(f"{money(r.cents)} was paid{who} on {date_text(r.day)}{held}")
+        every = [b for b in store.all("bills") if b.billing == bg.id]
+        shown = every[-LETTER_BILLS:]
+        since = min((b.issued for b in shown), default=store.day + 1)
+        refs = {b.ref for b in shown}
+        events: list[tuple[int, int, str]] = []
+        paid_refs = set()
+        credited = any(b.credit for b in shown)
+        for r in received(store, bg):       # those that bear on the bills shown
+            if not (r.ref in refs or (r.credit and credited) or (not r.ref and r.day >= since)):
+                continue
+            paid_refs.add(r.ref)
+            by = r.by or f"the {_account(store, r.src)}"
+            what = (f"On {_when(store, r.day)} {by} paid {money(r.cents)}" + (f", quoting {r.ref}." if r.ref else "."))
+            if r.credit == r.cents:
+                what += " Nothing was owed then, so it was held as credit."
+            elif r.credit:
+                what += f" {money(r.credit)} of it was more than was owed and was held as credit."
+            events.append((r.day, 0, what))     # a day's payments, then the bills issued that day
+        for b in shown:
+            what = f"On {_when(store, b.issued)} we issued bill {b.ref} for {b.what}, {money(b.cents)}, due {_when(store, b.due)}."
+            if b.credit:
+                left = b.cents - b.credit
+                what += (f" {money(b.credit)} of credit held on the account was taken off it, "
+                         + ("so nothing was left to pay." if left <= 0 else f"leaving {money(left)} to pay."))
+            if b.status == "cancelled":
+                what += " It was cancelled."
+            events.append((b.issued, 1, what))
+            if b.fee:
+                events.append((b.due + REMIND, 2, f"On {_when(store, b.due + REMIND)} a late fee of {money(b.fee)} "
+                                                  f"was added to {b.ref}."))
+            if b.status == "paid" and b.paid and b.ref not in paid_refs and b.paid_on >= 0:
+                events.append((b.paid_on, 1, f"{b.ref} was paid on {_when(store, b.paid_on)}."))
         for day, cents in refunds(store, bg):
-            parts.append(f"{money(cents)} of credit was refunded on {date_text(day)}")
-        text = f"Our records for account {bg.number} show that " + "; ".join(parts) if parts else \
-            f"Our records for account {bg.number} show no bills or payments"
-        out.append(text + f". The credit held on the account now is {money(bg.credit)}.")
+            if day >= since:
+                events.append((day, 3, f"On {_when(store, day)} we refunded {money(cents)} of credit to the "
+                                       f"{_account(store, bg.account)}."))
+        holder = obligations.name_of(store, bg.account)
+        head = f"Account {bg.number} is in the name of {'the ' if 'household' in holder.split() else ''}{holder}."
+        earlier = len(every) - len(shown)
+        if earlier:
+            head += f" {_plural(earlier, 'earlier bill')} {'is' if earlier == 1 else 'are'} not listed here."
+        sentences = [head] + [x for _, _, x in sorted(events, key=lambda e: (e[0], e[1]))]
+        due = [b for b in every if b.status == "open" and owed(b)]
+        if due:
+            sentences += [f"{money(owed(b))} is owed on {b.ref} now, due {_when(store, b.due)}." if b.due >= store.day
+                          else f"{money(owed(b))} is owed on {b.ref} now; it was due on {_when(store, b.due)}."
+                          for b in due]
+        else:
+            sentences.append("Nothing is owed on the account now.")
+        if bg.credit:
+            sentences.append(f"The account holds {money(bg.credit)} of credit.")
+        out.append(" ".join(sentences))
     return out or [f"Our records show no account of yours with {_org_name(store, d.org)}."]
 
 

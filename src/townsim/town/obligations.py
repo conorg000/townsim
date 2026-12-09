@@ -577,12 +577,15 @@ def next_instalment(store: Store, ob: Obligation) -> int | None:
 AHEAD_DAYS = 7      # how far ahead a payment by hand can count toward an instalment
 
 
-def owed_now(store: Store, ob: Obligation) -> int:
+def owed_now(store: Store, ob: Obligation, ahead: int | None = None) -> int:
     """What is owed on `ob` now: its arrears, and what is left on its next instalment, whenever that falls (not after
-    its `last`). The most a request tied to it asks or a payment toward it counts (wave 4, A3)."""
+    its `last`); with `ahead`, only when it falls within that many days. The most a request tied to it asks (wave 4,
+    A3), and, `ahead` AHEAD_DAYS, the most accepting one pays (fix 1, I4)."""
     late = sum(d.cents - d.paid for d in owed_dues(store, ob.id))
     nxt = next_instalment(store, ob)
-    return late + (left_on(store, ob, nxt) if nxt is not None and (ob.last is None or nxt <= ob.last) else 0)
+    if nxt is None or (ob.last is not None and nxt > ob.last) or (ahead is not None and nxt > store.day + ahead):
+        return late
+    return late + left_on(store, ob, nxt)
 
 
 def pay(store: Store, payer: str, payee: str, cents: int, memo: str, cause: str,
@@ -785,17 +788,21 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
 
 
 def stops_at_stop(store: Store, ob: Obligation) -> bool:
-    """With lane B, whether its payer's stop ends an agreement both made (wave 4, A2): an agreement stops; nothing
+    """With lane B, whether its payer's stop ends an agreement both made (wave 4, A2), or a wage: it stops; nothing
     more falls due on it, and what was owed on it before stays owed and is not taken by itself (`held_back`). Rent,
     owed while the home is lived in, and a loan, owed until repaid, are breached instead and keep falling due."""
     from townsim.town import lane_b
-    return ob.kind == "agreement" and lane_b.installed(store)
+    return ob.kind in STOPS_AT_STOP and lane_b.installed(store)
+
+
+STOPS_AT_STOP = ("agreement", "wage")   # a wage's standing payment stops as an agreement does (wave 4, fix 1, I8)
+STOPPED_SHOWN = 28                      # days a stopped one stays on the page of the one it paid (fix 1, I7)
 
 
 def held_back(ob: Obligation) -> bool:
     """Whether the bank takes nothing for `ob` by itself: its payer stopped it, and it was agreed by both (breached,
-    or an agreement stopped at the stop)."""
-    return ob.status == "breached" or (ob.status == "stopped" and ob.ends == "both" and ob.kind == "agreement")
+    or an agreement or a wage stopped at the stop)."""
+    return ob.status == "breached" or (ob.status == "stopped" and ob.ends == "both" and ob.kind in STOPS_AT_STOP)
 
 
 def instalment_days(ob: Obligation, today: int, n: int) -> list[int]:

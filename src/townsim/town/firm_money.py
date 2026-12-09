@@ -96,10 +96,19 @@ def fee_receipts(store: Store, sub) -> list[tuple[int, int]]:
     return sorted(out)
 
 
+RECEIPTS_SHOWN = 3       # the latest fees listed; earlier ones are counted (fix 1, M5)
+
+
 def receipts_text(receipts: list[tuple[int, int]]) -> str:
-    """` ($100.00 on Thursday 25 December, $24.00 on Monday 2 March)`, or "" for none."""
+    """` ($100.00 on Thursday 25 December, $24.00 on Monday 2 March)`, the last three with a count of the earlier ones
+    before them (` (2 earlier, then …)`), or "" for none."""
     from townsim.town.clock import date_text
-    return f" ({', '.join(f'{money(c)} on {date_text(d)}' for d, c in receipts)})" if receipts else ""
+    if not receipts:
+        return ""
+    shown = receipts[-RECEIPTS_SHOWN:]
+    earlier = len(receipts) - len(shown)
+    head = f"{earlier} earlier, then " if earlier else ""
+    return f" ({head}{', '.join(f'{money(c)} on {date_text(d)}' for d, c in shown)})"
 
 
 def refunded(store: Store, sub) -> int:
