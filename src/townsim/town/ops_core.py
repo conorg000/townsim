@@ -527,6 +527,12 @@ def _check_standing(store: Store, act: Act) -> str | None:
         return f"'{shown(act.args.get('weeks'))}' is not a number of weeks."
     if _too_long(_note(act.args.get("note")), note_words(store)):
         return note_too_long(store, _note(act.args.get("note")), note_words(store))
+    again = _stopped_twin(store, act, source, payee, cents)
+    if again is not None:           # taking up again what was stopped (wave 4, A2 corrected): never a second one
+        if again.resumes_on >= 0:
+            return (f"the bank already takes {memo_shown(again.memo)} ({again.id}) again from "
+                    f"{date_in(again.resumes_on, store.day)}; nothing more is needed to set it up.")
+        return None
     twin = _same_standing(store, act, source, payee, cents)
     if twin is not None:
         return twin
@@ -560,6 +566,24 @@ def _same_standing(store: Store, act: Act, source: str, payee: str, cents: int) 
     return None
 
 
+def _stopped_twin(store: Store, act: Act, source: str, payee: str, cents: int):
+    """With lane B, the agreement from `source` to `payee` whose payment its payer stopped and that a standing payment
+    takes up again: one the note names, or of the same sum each week with no purpose of its own; else None."""
+    if not _lane_b(store):
+        return None
+    note = act.args.get("note") if isinstance(act.args.get("note"), str) else ""
+    for ob in store.where("obligations", payer=source):
+        if ob.status != "breached" or ob.stopped_on < 0 or ob.payee != payee:
+            continue
+        if obligations.next_instalment(store, ob) is None:
+            continue
+        names_it = re.search(rf"\b{re.escape(ob.id)}\b", note) is not None
+        same = ob.every == 7 and obligations.cents_now(store, ob) == cents and not _other_purpose(note, ob.memo)
+        if names_it or same:
+            return ob
+    return None
+
+
 _PLAIN = {"payment", "payments", "weekly", "week", "every", "standing", "money", "from", "with", "this", "that",
           "your", "their", "for", "the", "and"}
 
@@ -580,6 +604,9 @@ def _do_standing(store: Store, act: Act, cause: str) -> str:
         first = store.day + (wd - dow(store.day) - 1) % 7 + 1
     else:
         first = start + (wd - dow(start)) % 7
+    again = _stopped_twin(store, act, own, payee, cents)
+    if again is not None:
+        return _take_up_again(store, again, first, cause)
     weeks = _weeks(act.args.get("weeks"))
     last = first + 7 * (weeks - 1) if weeks > 0 else None
     note = _note(act.args.get("note"))
@@ -590,6 +617,50 @@ def _do_standing(store: Store, act: Act, cause: str) -> str:
     if last is not None:
         told += f", the last on {date_in(last, store.day)}"
     return told + "." + also_paid(store, own, payee, ob)
+
+
+def _take_up_again(store: Store, ob, first: int, cause: str) -> str:
+    """A standing payment set up for an agreement whose payment was stopped: the bank takes that agreement again from
+    its first instalment on or after `first`; what fell due before stays owed, to be paid by hand."""
+    from townsim.town import facts
+    day = obligations.restart(store, ob.id, first, cause)
+    ob = store.get("obligations", ob.id)
+    told = (f"Set up again: the bank will take {_paid_what(store, ob)}, "
+            f"{money(obligations.instalment_cents(ob, day))} each {DAYS[dow(day)]}, from {date_in(day, store.day)}. "
+            f"It is the same agreement with {_payee_named(store, ob)}, not a second one.")
+    late, since = facts.arrears(store, ob.id)
+    if late:
+        told += (f" {money(late)} of it is overdue since {date_in(since, store.day)}; the bank does not take that, "
+                 f"and it can be paid by a payment naming {ob.id}.")
+    return told + also_paid(store, ob.payer, ob.payee, ob.id)
+
+
+def _paid_what(store: Store, ob) -> str:
+    """What the bank takes for an agreement owed to someone, named with its id: `the repayments on the loan for a new
+    kitchen (ob50)`, `the rent (ob31)`, `Michelle Coleman's wages (ob9)`, `the payments for paying back Lisa Nolan
+    (ob52)`."""
+    if ob.kind == "wage" and person_of(store, ob):
+        return f"{store.get('people', person_of(store, ob)).name}'s wages ({ob.id})"
+    if ob.kind == "rent":
+        return f"the rent ({ob.id})"
+    if ob.kind == "loan":
+        return f"the repayments on the {memo_shown(ob.memo)} ({ob.id})"
+    return f"the payments for {memo_shown(ob.memo)} ({ob.id})"
+
+
+def _what_for(store: Store, ob) -> str:
+    """An agreement owed to someone as `the bank payment for <it>` names it: `the loan for a new kitchen (ob50)`,
+    `the rent (ob31)`, `Michelle Coleman's wages (ob9)`, `paying back Lisa Nolan (ob52)`."""
+    if ob.kind == "loan":
+        return f"the {memo_shown(ob.memo)} ({ob.id})"
+    if ob.kind in ("wage", "rent"):
+        return _paid_what(store, ob)
+    return f"{memo_shown(ob.memo)} ({ob.id})"
+
+
+def _payee_named(store: Store, ob) -> str:
+    name = name_of(store, ob.payee)
+    return f"the {name}" if "household" in name.split() else name
 
 
 def also_paid(store: Store, payer: str, payee: str, ob_id: str = "", terms: tuple[int, int, int] | None = None) -> str:
@@ -604,7 +675,8 @@ def also_paid(store: Store, payer: str, payee: str, ob_id: str = "", terms: tupl
     if would:
         new = SimpleNamespace(id="", cents=terms[0], every=terms[1], first=terms[2], next_from=-1, next_cents=0)
     others = [o for o in store.where("obligations", payer=payer) if o.payee == payee and o.id != ob_id
-              and o.status in obligations.SCHEDULED and obligations.next_instalment(store, o) is not None]
+              and (o.status == "active" if _lane_b(store) else o.status in obligations.SCHEDULED)   # what the bank takes
+              and obligations.next_instalment(store, o) is not None]
     if not others:
         return ""
     name = name_of(store, payee)
@@ -678,15 +750,18 @@ def no_longer_in_force(store: Store, ob, payee: bool = False) -> str:
     from townsim.town.clock import date_in
     late, _ = facts.arrears(store, ob.id)
     if payee:
-        owed = f"{money(late)} of it remains owed to you." if late else "nothing remains owed on it."
+        owed = f"{money(late)} of it remains owed to you." if late else "nothing is owed on it now."
         paid_by = f"{ob.id} ({memo_shown(ob.memo)}), paid to you by {_payer_named(store, ob)},"
     else:
-        owed = f"{money(late)} remains owed on it and can be paid." if late else "nothing remains owed on it."
+        owed = f"{money(late)} remains owed on it and can be paid." if late else "nothing is owed on it now."
     if ob.stopped_on >= 0 and ob.status in ("breached", "stopped"):
         if not late:                # a stop ends what falls due; it rules on nothing owed (wave 4, fix 1, I7)
             owed = "nothing more falls due on it."
         on = date_in(ob.stopped_on, store.day)
         head = (f"{paid_by} was stopped by them on {on}" if payee else f"{ob.id} was stopped by you on {on}")
+        if ob.status == "breached" and _lane_b(store):  # the bank payment, not the agreement (A2 corrected)
+            head = (f"the bank payment for {paid_by} was stopped by them on {on}" if payee else
+                    f"you stopped the bank payment for {ob.id} ({memo_shown(ob.memo)}) on {on}")
         if ob.status == "breached":
             if not _lane_b(store):                       # a bank records no breach (wave 4, B5)
                 head += " and recorded as a breach"
@@ -715,8 +790,14 @@ def _do_stop(store: Store, act: Act, cause: str) -> str:
     result = obligations.stop(store, ob.id, ob.payer, cause)
     if _lane_b(store):
         _tell_stopped(store, store.get("obligations", ob.id), act.actor, cause)
-    if result == "breach" and _lane_b(store):           # as a bank confirms it, with no judgment (wave 4, B5)
-        return f"Stopped: {memo_shown(ob.memo)} to {name_of(store, ob.payee)}; it is no longer taken from your account."
+    if result == "breach" and _lane_b(store):   # as a bank says it: stopping does not end it (wave 4, A2 corrected)
+        if ob.kind == "wage" and person_of(store, ob):
+            who = store.get("people", person_of(store, ob)).name
+            ends = f"This does not end {who}'s job: what falls due under it is still owed to them."
+        else:
+            ends = (f"This does not end your agreement with {_payee_named(store, ob)}: what falls due under it is "
+                    f"still owed to them.")
+        return f"Stopped: the bank will no longer take {_paid_what(store, ob)} from your account. {ends}"
     if result == "breach" and ob.kind == "rent":
         return (f"That was your rent to {name_of(store, ob.payee)}. Stopping it is recorded as a breach. The rent "
                 f"stays owed each week and is no longer taken from your account.")
@@ -730,32 +811,31 @@ def _do_stop(store: Store, act: Act, cause: str) -> str:
 
 
 def _tell_stopped(store: Store, ob, actor: str, cause: str) -> None:
-    """With lane B, the dated notice to the people of the account a stopped obligation paid (wave 4, fix 1, I7): who
-    stopped what and when, and what follows: nothing more falls due on it, or, for one that still falls due, that it
-    is no longer taken by itself. A wage stopped is the employee's pay stopped; the job is as it was."""
+    """With lane B, the dated notice to the people of the account a stopped obligation paid (wave 4, fix 1, I7; A2
+    corrected): for one owed under an agreement, that its payer stopped the bank payment for it and that what falls
+    due under it is still owed (a wage: the job is unchanged); for one at the payer's will, that it has ended. A fee
+    left (a service) is told as leaving is; a standing payment to one's own savings, to no one."""
     from townsim.town import facts
+    from townsim.town.acts import savings_of
+    if ob.status not in ("breached", "stopped") or ob.ends == "service" or ob.payee == savings_of(ob.payer):
+        return
     every = {7: "a week", 28: "every 4 weeks"}.get(ob.every, "once" if ob.every == 0 else f"every {ob.every} days")
     payer = _payer_named(store, ob)
     on = date_text(ob.stopped_on)
-    if ob.kind == "wage" and person_of(store, ob):
-        who = store.get("people", person_of(store, ob)).name
-        head = f"On {on} {payer} stopped paying {who}'s wages ({ob.id}), {money(ob.cents)} {every}"
+    if ob.status == "breached":
+        text = (f"On {on} {payer} stopped the bank payment for {_what_for(store, ob)}, {money(ob.cents)} {every}; "
+                f"what falls due under it is still owed to {_payee_named(store, ob)}.")
+        if ob.kind == "wage":
+            text += " The job itself is unchanged."
     else:
-        head = f"On {on} {payer} stopped {memo_shown(ob.memo)} ({ob.id}), {money(ob.cents)} {every}"
-    if ob.status == "stopped" and ob.ends == "both":
-        tail = "; nothing more falls due on it."
-    elif ob.status == "breached":
-        tail = "; it still falls due on its day, and it is no longer taken from their account by itself."
-    else:
-        tail = "."
+        text = f"On {on} {payer} ended {memo_shown(ob.memo)} ({ob.id}), {money(ob.cents)} {every}; nothing more " \
+               f"falls due on it."
     late, since = facts.arrears(store, ob.id)
     if late:
-        tail += f" {money(late)} of it fell due before then, on {date_text(since)}, and was not paid."
-    if ob.kind == "wage":
-        tail += " The job itself is unchanged."
+        text += f" {money(late)} of it is overdue since {date_text(since)}."
     for pid in obligations.people_of(store, ob.payee):
         if pid != actor:
-            obligations.notify(store, pid, head + tail, cause)
+            obligations.notify(store, pid, text, cause)
 
 
 # message
@@ -922,11 +1002,13 @@ def stopped_note(store: Store, ob, reader: str = "") -> str:
     stopped it on ...` when `reader` is that payer's account), or ""."""
     if ob.stopped_on < 0:
         return ""
+    bank = "its bank payment " if ob.status == "breached" and _lane_b(store) else ""     # A2 corrected
+    until = f" until {date_text(ob.resumes_on)}" if bank and ob.resumes_on >= 0 else ""   # set up again from then
     if reader and reader == ob.payer:
-        return f"you stopped it on {date_text(ob.stopped_on)}"
+        return f"you stopped {bank or 'it '}on {date_text(ob.stopped_on)}{until}"
     payer = name_of(store, ob.payer)
     payer = f"the {payer}" if "household" in payer.split() else payer
-    return f"stopped by {payer} on {date_text(ob.stopped_on)}"
+    return f"{bank}{'was ' if bank else ''}stopped by {payer} on {date_text(ob.stopped_on)}{until}"
 
 
 def _remains(store: Store, ob) -> str:

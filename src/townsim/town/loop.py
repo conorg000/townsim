@@ -95,6 +95,7 @@ def routine(store: Store) -> None:
     hours.monday_hours(store)
     firms.deliver(store)
     _lapse(store)
+    obligations.resume_due(store)
     obligations.open_dues(store)
     obligations.age_arrears(store)
     obligations.collect(store)

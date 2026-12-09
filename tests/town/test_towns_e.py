@@ -121,16 +121,20 @@ def test_the_one_who_is_paid_is_told_what_a_stopped_agreement_is_as_the_payer_is
     assert do(s, debtor, "stop", id=ob).ok
     on = date_text(s.day)
     _days(s, 15)
-    # wave 4, A2: a stopped agreement stops; the payee is told so as the payer is, with nothing left owed on it
-    head = (f"{ob} (club membership), paid to you by the {s.get('households', payer.id).name}, was stopped "
-            f"by them on {on}; nothing more falls due on it.")
+    late = sum(d.cents - d.paid for d in obligations.owed_dues(s, ob))
+    head = (f"the bank payment for {ob} (club membership), paid to you by the {s.get('households', payer.id).name}, was stopped "
+            f"by them on {on}; {money(late)} of it remains owed to you.")
+    text = _view(s, lender)
+    assert ob in text, text                                 # the id the payee's own view lists
     for op in ("propose_end", "stop"):
         out = do(s, lender, op, id=ob)
         assert not out.ok and out.msg.startswith(f"Not done: {head}"), (op, out.msg)
     assert do(s, lender, "stop", id=ob).msg.endswith(" Stop is for what you pay.")
+    worry = " ".join(facts.worries(s, lender, 20))
+    assert f"stopped by the {s.get('households', payer.id).name} on {on}" in worry, worry
     out = do(s, lender, "request", to=s.get("people", debtor).name, text="what is owed on the club", amount=3,
              **{"for": ob})
-    assert not out.ok and f"was stopped by the {s.get('households', payer.id).name} on {on}" in out.msg, out.msg
+    assert out.ok, out.msg
     # an agreement that ended, from the side it was paid to
     ended = obligations.create(s, kind="agreement", payer=payer.id, payee=payee.id, cents=200, first=s.day + 1,
                                every=7, last=s.day + 8, memo="lessons", ends="both", made_by=debtor,

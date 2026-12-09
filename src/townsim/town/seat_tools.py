@@ -609,18 +609,28 @@ def agreement_line(store: Store, ob, accounts: set[str] = frozenset()) -> str:
     out += f" {party}, {when}"
     stopped = ob.stopped_on >= 0 and _lane_b(store)
     if stopped:                         # with lane B, as its client's own view says it: who stopped it, and when
+        from townsim.town.clock import date_in
         payer = name_of(store, ob.payer)
         payer = f"the {payer}" if "household" in payer.split() else payer
         late, since = facts.arrears(store, ob.id)
-        out += (f", stopped by {payer} on {seat_ids.day(ob.stopped_on)}"
-                + (", so nothing is taken for it" if ob.status == "breached" else "")
-                + (f", {money(late)} overdue since {seat_ids.day(since)}" if late else ", nothing overdue"))
+        on = lambda day: date_in(day, store.day)        # dates written out (A2 corrected)
+        if ob.status == "breached":     # owed under an agreement: the bank payment stopped, the agreement not
+            out += (f", bank payment stopped by {payer} on {on(ob.stopped_on)}: the bank takes nothing for it, and "
+                    f"what falls due under it is still owed"
+                    + (f"; the bank takes it again from {on(ob.resumes_on)}" if ob.resumes_on >= 0 else ""))
+        else:
+            out += f", stopped by {payer} on {on(ob.stopped_on)}"
+        out += f"; {money(late)} overdue since {on(since)}" if late else "; nothing overdue"
+        if nxt is not None:
+            out += f"; next falls due on {on(nxt)}, {money(O.left_on(store, ob, nxt))}"
+        nxt = None
     if nxt is not None:
         cents = O.left_on(store, ob, nxt) if _lane_b(store) else O.instalment_cents(ob, nxt)   # after paid ahead
-        out += f", next {'owed' if stopped else 'due'} {seat_ids.day(nxt)} {money(cents)}"
+        out += f", next due {seat_ids.day(nxt)} {money(cents)}"
     end = O.last_instalment(ob)
     if ob.last is not None and end is not None:
-        out += f", last {seat_ids.day(end)}"
+        from townsim.town.clock import date_in
+        out += f"; the last on {date_in(end, store.day)}" if stopped else f", last {seat_ids.day(end)}"
     return out
 
 
@@ -639,7 +649,7 @@ def agreements_list(store: Store, inst: Instance) -> str:
             out += ["Supplier order (ordering_place_order changes it):"] + [f"  {x}" for x in order]
     for key, head in HEADINGS:
         if key == "owed" and _lane_b(store):            # the bank's list records no breach (wave 4, B5)
-            head = head.replace(", which is recorded as a breach", "")
+            head = head.replace(", which is recorded as a breach", "; what falls due under it is still owed")
         mine = [ob for ob in rows if _group(store, inst, ob) == key]
         if mine:
             out += [head] + [f"  {agreement_line(store, ob, accounts)}" for ob in mine]

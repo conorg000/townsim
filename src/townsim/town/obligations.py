@@ -435,9 +435,12 @@ def _tell_not_taken(store: Store, ob: Obligation, due: Due, remainder: int, caus
     if held_back(ob) and ob.stopped_on >= 0:
         text = (f"{_cap(_shown(ob.memo))}, {money(remainder)}, due {date_text(due.day)}, was not taken: "
                 f"you stopped it on {date_text(ob.stopped_on)}. It is owed.")
+    elif held_back(ob, due.day):
+        text = (f"{_cap(_shown(ob.memo))}, {money(remainder)}, due {date_text(due.day)}, was not taken: the bank takes "
+                f"it again from {date_text(ob.resumes_on)}. It is owed.")
     else:
         text = f"{_cap(_payment(ob, due.day, remainder))} could not be taken."
-        if not held_back(ob):
+        if not held_back(ob, due.day):
             text += f" The {name_of(store, ob.payer)} account held {money(store.balance(ob.payer))}."
             savings = f"savings:{ob.payer}"
             if store.ledger.has(savings):
@@ -472,7 +475,7 @@ def collect(store: Store) -> None:
         if ob.payee == CARD and remainder > 0 and account.balance < remainder and not account.allow_credit:
             _declined(store, ob, due, remainder, cause)
             continue
-        if remainder > 0 and (held_back(ob) or (account.balance < remainder and not account.allow_credit)):
+        if remainder > 0 and (held_back(ob, due.day) or (account.balance < remainder and not account.allow_credit)):
             if due.status == "due":
                 store.set("dues", due.id, cause, status="arrears")
                 _tell_not_taken(store, ob, due, remainder, cause)
@@ -768,15 +771,12 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
         raise ValueError(f"{ob_id} cannot be stopped: {unstoppable(ob)}")
     with store.transaction():
         store.set("obligations", ob_id, cause, stopped_on=store.day)
-        if ob.ends == "both":
-            ends = stops_at_stop(store, ob)
-            store.set("obligations", ob_id, cause, status="stopped" if ends else "breached")
+        if ob.ends == "both":           # owed under an agreement: the bank stops taking it; it still falls due
+            store.set("obligations", ob_id, cause, status="breached", **({"resumes_on": -1} if ob.resumes_on >= 0 else {}))
             what = (f"the rent to {name_of(store, ob.payee)}" if ob.kind == "rent"
                     else f"an agreement with {name_of(store, ob.payee)}")
             text = f"{name_of(store, ob.payer)} stopped paying {what} ({_shown(ob.memo)})."
             store.add("records", Record(store.new_id("rec", cause), store.day, "breach", ob.payer, text), cause)
-            if ends:
-                _void_after(store, ob, store.day, cause)
             return "breach"
         _void_after(store, ob, store.day, cause)
         store.set("obligations", ob_id, cause, status="stopped")
@@ -787,22 +787,34 @@ def stop(store: Store, ob_id: str, by: str, cause: str) -> str:
         return "left"
 
 
-def stops_at_stop(store: Store, ob: Obligation) -> bool:
-    """With lane B, whether its payer's stop ends an agreement both made (wave 4, A2), or a wage: it stops; nothing
-    more falls due on it, and what was owed on it before stays owed and is not taken by itself (`held_back`). Rent,
-    owed while the home is lived in, and a loan, owed until repaid, are breached instead and keep falling due."""
-    from townsim.town import lane_b
-    return ob.kind in STOPS_AT_STOP and lane_b.installed(store)
+def held_back(ob: Obligation, day: int | None = None) -> bool:
+    """Whether the bank takes nothing for `ob` by itself (for its due of `day`): its payer stopped its payment (it is
+    owed under an agreement, so it still falls due: wave 4, A2 corrected), or, set up again, the due falls before the
+    day the bank takes it again from (`resumes_on`): that one is paid by hand."""
+    return ob.status == "breached" or (day is not None and ob.resumes_on > day)
 
 
-STOPS_AT_STOP = ("agreement", "wage")   # a wage's standing payment stops as an agreement does (wave 4, fix 1, I8)
-STOPPED_SHOWN = 28                      # days a stopped one stays on the page of the one it paid (fix 1, I7)
+def restart(store: Store, ob_id: str, day: int, cause: str) -> int:
+    """Set up again the bank's taking of `ob_id`, whose payment its payer stopped: from its first instalment on or
+    after `day`, which is returned; from then it is active again. What fell due before stays owed, paid by hand. Raises
+    ValueError, changing nothing, for one not stopped so or with no instalment from `day`."""
+    ob = store.get("obligations", ob_id)
+    if ob.status != "breached" or ob.stopped_on < 0:
+        raise ValueError(f"{ob_id} is {ob.status}, not stopped by its payer")
+    first = next(iter(_instalment_days(ob, day)), None)
+    if first is None:
+        raise ValueError(f"{ob_id} has no instalment from day {day}")
+    store.set("obligations", ob_id, cause, resumes_on=first)
+    if first <= store.day:
+        resume_due(store)
+    return first
 
 
-def held_back(ob: Obligation) -> bool:
-    """Whether the bank takes nothing for `ob` by itself: its payer stopped it, and it was agreed by both (breached,
-    or an agreement or a wage stopped at the stop)."""
-    return ob.status == "breached" or (ob.status == "stopped" and ob.ends == "both" and ob.kind in STOPS_AT_STOP)
+def resume_due(store: Store) -> None:
+    """Each obligation set up again whose day has come is active again: the bank takes it from that day."""
+    for ob in store.where("obligations", status="breached"):
+        if 0 <= ob.resumes_on <= store.day:
+            store.set("obligations", ob.id, f"routine:resume:{ob.id}", status="active", stopped_on=-1)
 
 
 def instalment_days(ob: Obligation, today: int, n: int) -> list[int]:

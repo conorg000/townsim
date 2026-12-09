@@ -184,18 +184,23 @@ def test_a_stopped_or_breached_agreement_can_be_named_and_is_told_as_it_stands(s
     assert do(s, debtor, "stop", id=ob).ok
     on = date_text(s.day)
     _days(s, 15)
-    # wave 4, A2: a stopped agreement stops; nothing falls due on it after the stop, and it is told as it stands
-    assert not obligations.owed_dues(s, ob)
+    late = sum(d.cents - d.paid for d in obligations.owed_dues(s, ob))
+    assert late >= 600
     out = do(s, debtor, "stop", id=ob)
-    assert out.msg == f"Not done: {ob} was stopped by you on {on}; nothing more falls due on it.", out.msg
+    assert out.msg == (f"Not done: you stopped the bank payment for {ob} (club membership) on {on}; {money(late)} remains owed "
+                       f"on it and can be paid."), out.msg
     out = do(s, debtor, "propose_end", id=ob)
-    assert out.msg.startswith(f"Not done: {ob} was stopped by you on {on};"), out.msg
+    assert out.msg.startswith(f"Not done: you stopped the bank payment for {ob} (club membership) on {on};"), out.msg
     out = do(s, lender, "stop", id=ob)
     assert not out.ok and "nothing with the id" not in out.msg and ob in out.msg, out.msg
     text = _view(s, debtor)
-    assert not [x for x in text.splitlines() if f"({ob}" in x and "next" in x], text      # nothing more scheduled
-    out = do(s, debtor, "pay", to=s.get("people", lender).name, amount=9, **{"for": ob})
-    assert out.ok and f"it was stopped on {on}" in out.msg, out.msg                      # an ordinary payment, said so
+    worry = next(x for x in text.splitlines() if x.startswith("What worries you:"))
+    assert f"you stopped its bank payment on {on}, so nothing is taken for it" in worry, worry
+    going = [x for x in text.splitlines() if f"({ob}" in x and x.startswith("  ")]
+    assert going and all(f"stopped on {on}, not taken" in x for x in going), going
+    worry = next(x for x in _view(s, lender).splitlines() if x.startswith("What worries you:"))
+    assert "keeps up the $3.00 a week" not in worry or "stopped" in worry, worry
+    assert do(s, debtor, "pay", to=s.get("people", lender).name, amount=9, **{"for": ob}).ok
 
 
 @pytest.mark.parametrize("seed", [2, 3])
@@ -221,9 +226,9 @@ def test_stop_on_a_payment_stopped_ended_or_repaid_and_on_an_ended_subscription_
     out = do(s, debtor, "stop", id=standing)
     assert out.msg == f"Not done: {standing} was stopped by you on {on}; nothing more falls due on it.", out.msg
     out = do(s, debtor, "stop", id=ended)
-    assert out.msg.startswith(f"Not done: {ended} (lessons) ended on ") and "nothing remains owed on it" in out.msg, out.msg
+    assert out.msg.startswith(f"Not done: {ended} (lessons) ended on ") and "nothing is owed on it now" in out.msg, out.msg
     out = do(s, debtor, "stop", id=loan)
-    assert out.msg.startswith(f"Not done: {loan} (loan for a bicycle) was repaid in full") and "nothing remains owed" in out.msg, out.msg
+    assert out.msg.startswith(f"Not done: {loan} (loan for a bicycle) was repaid in full") and "nothing is owed on it now" in out.msg, out.msg
     product.subscribe(s, debtor, payer.id, "", "routine:t", tell=False)
     sub = product.subscription_of(s, payer.id)
     assert do(s, debtor, "stop", id=sub.id).ok

@@ -366,7 +366,7 @@ def _check_stop_subscription(store: Store, act: Act) -> str | None:
             from townsim.town.facts import arrears
             late = arrears(store, sub.fee_ob)[0] if sub.fee_ob and store.has("obligations", sub.fee_ob) else 0
             owed = (f"{money(late)} of its fee remains owed and can be paid." if late
-                    else "nothing remains owed on it.")
+                    else "nothing more falls due on it.")
             return f"{sub.id} ended on {date_in(sub.ended_on, store.day)}; {owed}"
         return f"{sub.id} has ended."
     return None

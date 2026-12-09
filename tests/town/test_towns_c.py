@@ -88,18 +88,18 @@ def test_a_stopped_agreement_reads_as_stopped_and_a_request_on_it_is_carried_out
                             last=s.day + 3 + 7 * 9, memo="paying back a loan", ends="both", made_by=debtor,
                             cause="routine:t", party=lender)
     out = do(s, debtor, "stop", id=ob)
-    # wave 4, A2: an agreement its payer stops, stops: nothing more falls due on it, and with nothing owed before
-    # the stop it leaves the payer's page; the one paid keeps a stopped line for four weeks (fix 1, I7); a request
-    # tied to it is refused, saying who stopped it and when
-    assert out.ok and s.get("obligations", ob).status == "stopped", out.msg
+    assert out.ok and s.get("obligations", ob).status == "breached", out.msg
     stopped = f"stopped by the {payer.name} on {date_text(s.day)}"
-    owed_to = (_view(s, lender) + "OWED TO YOU").split("OWED TO YOU", 1)[1].split("\n\n", 1)[0]
-    line = [x for x in owed_to.splitlines() if x.startswith(f"{ob}:")]
-    assert line and stopped in line[0] and "next" not in line[0], owed_to
-    mine = (_view(s, debtor) + "YOU OWE").split("YOU OWE", 1)[1].split("\n\n", 1)[0]
-    assert ob not in mine, mine
+    owed_to = _view(s, lender).split("OWED TO YOU", 1)[1].split("\n\n", 1)[0]
+    line = next(x for x in owed_to.splitlines() if x.startswith(f"{ob}:"))
+    assert stopped in line and "so nothing is taken for it" in line and "nothing overdue" in line, line
+    assert "next owed" in line and "next due" not in line, line
+    mine = _view(s, debtor).split("YOU OWE", 1)[1].split("\n\n", 1)[0]
+    assert f"you stopped its bank payment on {date_text(s.day)}" in mine, mine   # A2 corrected
     out = do(s, lender, "request", to=s.get("people", debtor).name, text="Please pay.", amount=10, **{"for": ob})
-    assert not out.ok and f"paying back a loan ({ob}) was {stopped}; nothing more falls due on it." in out.msg, out.msg
+    assert out.ok and f"toward paying back a loan ({ob})" in out.msg, out.msg
+    out = do(s, lender, "request", to=s.get("people", debtor).name, text="Please pay.", amount=10, **{"for": "loan"})
+    assert not out.ok and f"paying back a loan ({ob}), its bank payment was {stopped}: nothing of it is overdue" in out.msg, out.msg
 
 
 @pytest.mark.parametrize("seed", [2, 3])

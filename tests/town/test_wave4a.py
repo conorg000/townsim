@@ -91,27 +91,31 @@ def _days(s, n):
         loop.routine(s)
 
 
-def test_a2_an_agreement_its_payer_stops_opens_no_new_dues_and_no_page_shows_it_overdue():
-    """Seed 3: the Fosters pay back Lisa Nolan $10 every Monday (ob52). Kristen Foster stops it after the opening
-    morning's $10 is taken; two Mondays later nothing more has fallen due on it and nobody's page shows it overdue."""
+def test_a2_corrected_an_agreement_whose_payment_is_stopped_still_falls_due_and_shows_overdue_on_both_sides():
+    """Seed 3: the Fosters pay back Lisa Nolan $10 every Monday (ob52). Kristen Foster stops the bank payment after
+    the opening morning's $10 is taken. Stopping it at the bank ends nothing (A2 corrected): the next two Mondays fall
+    due, the bank takes neither, and both pages show $20.00 overdue, with whose stop it was."""
     from townsim.town import facts, loop, views
     s = opened(3)
     loop.routine(s)
     out = _do(s, "p3", "stop", id="ob52")
     assert out.ok, out.msg
     _days(s, 15)
-    assert [(d.day, d.status) for d in s.where("dues", obligation="ob52") if d.status != "void"] == [(0, "paid")]
-    assert facts.arrears(s, "ob52")[0] == 0
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob52")] == [(0, "paid"), (7, "arrears"),
+                                                                                (14, "arrears")]
+    assert s.get("obligations", "ob52").status == "breached" and facts.arrears(s, "ob52") == (2000, 7)
     from townsim.town import seat_ids
     shown = seat_ids.display(s, "ob52")
     for pid in ("p3", "p7"):
         page = "\n".join(m["content"] for m in views.view(s, pid)[0])
         lines = [x for x in page.split("\n") if shown in x or re.search(r"\bob52\b", x)]     # as pages show it (M8)
-        assert all("overdue since" not in x and "next owed" not in x and "next due" not in x for x in lines), lines
-        assert lines or pid == "p3", page                     # the one paid keeps its stopped line (fix 1, I7)
+        assert any("$20.00 overdue since Monday 9 March" in x for x in lines), lines
+        assert not any("breach" in x.lower() for x in lines), lines
+    lisa = "\n".join(facts.owed_sections(s, "p7")[1])
+    assert "its bank payment was stopped by the Foster household on Monday 2 March" in lisa, lisa
 
 
-def test_a2_a_payment_after_the_stop_is_an_ordinary_payment_and_says_so():
+def test_a2_corrected_a_payment_after_the_stop_naming_it_counts_toward_the_oldest_unpaid_instalment():
     from townsim.town import loop
     s = opened(3)
     loop.routine(s)
@@ -119,18 +123,18 @@ def test_a2_a_payment_after_the_stop_is_an_ordinary_payment_and_says_so():
     _days(s, 7)
     out = _do(s, "p3", "pay", to="Lisa Nolan", amount=10, **{"for": "ob52"})
     assert out.ok, out.msg
-    assert "Nothing was counted toward paying back Lisa Nolan: it was stopped on Monday 2 March." in out.msg, out.msg
-    assert not any(d.day > 0 and d.paid for d in s.where("dues", obligation="ob52"))
+    assert "counted toward paying back Lisa Nolan due Monday 9 March" in out.msg, out.msg
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob52")] == [(0, "paid"), (7, "paid")]
 
 
-def test_a2_what_was_owed_before_the_stop_stays_owed_and_is_not_taken_by_itself():
-    """Stopped on the opening morning before its $10 was taken: that $10 stays owed and can be paid, but the bank no
-    longer takes it, and nothing more falls due."""
+def test_a2_corrected_what_falls_due_after_the_stop_is_never_taken_by_itself():
+    """Stopped on the opening morning before its $10 was taken: that $10 and each Monday's after it are owed, none
+    taken by the bank; a payment naming it pays the oldest."""
     s = opened(3)
     _do(s, "p3", "stop", id="ob52")
     _days(s, 14)
     dues = {d.day: d.status for d in s.where("dues", obligation="ob52")}
-    assert dues == {0: "arrears"}, dues
+    assert dues == {0: "arrears", 7: "arrears", 14: "arrears"}, dues
     out = _do(s, "p3", "pay", to="Lisa Nolan", amount=10, **{"for": "ob52"})
     assert "counted toward paying back Lisa Nolan due Monday 2 March" in out.msg, out.msg
 
@@ -497,22 +501,30 @@ def _page_lines(s, pid, words):
 
 # --- I8: a wage's standing payment can be stopped like any other ---------------------------------------------------
 
-def test_f1_i8_a_wage_stopped_by_its_payer_stops_and_the_job_stays_and_the_employee_is_told():
-    """Seed 3: Oak Street Grocery pays Michelle Coleman $... a week (ob9). Lisa stops it: it is stopped, nothing more
-    falls due on it, the job is still current, and Michelle's household is told the pay has stopped."""
-    from townsim.town import jobs as J
+def test_f1_i8_a_wage_whose_payment_is_stopped_still_falls_due_while_the_job_lasts_and_the_employee_is_told():
+    """Seed 3: Oak Street Grocery pays Michelle Coleman $375 a week (ob9, Fridays). Lisa stops the bank payment (I8,
+    A2 corrected): the job is unchanged and so are the wages; each Friday's falls due, is not taken, and shows overdue
+    to both; Michelle is told; dismissal still ends the wage with the job."""
+    from townsim.town import facts, jobs as J
     s = opened(3)
-    ob = s.get("obligations", "ob9")
     who = next(j for j in s.all("jobs") if j.wage_ob == "ob9")
     out = _do(s, "p7", "stop", id="ob9")
     assert out.ok, out.msg
-    assert s.get("obligations", "ob9").status == "stopped"
-    _days(s, 14)
-    assert not [d for d in s.where("dues", obligation="ob9") if d.day > 0 and d.status != "void"]
-    assert J.current(s.get("jobs", who.id), s.day)
+    assert out.msg == ("Stopped: the bank will no longer take Michelle Coleman's wages (ob9) from your account. This "
+                       "does not end Michelle Coleman's job: what falls due under it is still owed to them."), out.msg
+    assert s.get("obligations", "ob9").status == "breached"
     worker = s.get("people", who.person)
-    told = [t for t in _notices(s, worker.id) if "stopped" in t and "Oak Street Grocery" in t]
-    assert told and "Monday 2 March" in told[0], _notices(s, worker.id)
+    told = [t for t in _notices(s, worker.id) if "Oak Street Grocery" in t]
+    assert told == ["On Monday 2 March Oak Street Grocery stopped the bank payment for Michelle Coleman's wages (ob9), "
+                    "$375.00 a week; what falls due under it is still owed to the Coleman household. The job itself "
+                    "is unchanged."], _notices(s, worker.id)
+    _days(s, 14)
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob9") if d.day > 0] == [(4, "arrears"),
+                                                                                           (11, "arrears")]
+    assert J.current(s.get("jobs", who.id), s.day)
+    theirs = "\n".join(facts.owed_sections(s, worker.id)[1])
+    assert "ob9" in theirs and "$750.00 overdue since Friday 6 March" in theirs, theirs
+    assert "$750.00 overdue since Friday 6 March" in "\n".join(facts.owed_sections(s, "p7")[0])
     assert _do(s, "p7", "dismiss", **{"who": worker.name, "person": worker.name}).ok          # the job still ends as before
 
 
@@ -525,23 +537,31 @@ def test_f1_i8_an_assistant_may_cancel_a_wage_with_bank_cancel():
 
 # --- I7: the one paid is told, and the line stays a while ---------------------------------------------------------
 
-def test_f1_i7_the_payee_is_told_of_a_stop_and_owed_to_you_keeps_a_stopped_line_for_four_weeks():
+def test_f1_i7_the_payee_is_told_of_a_stop_and_owed_to_you_keeps_the_agreement_with_whose_stop_it_was():
     from townsim.town import loop
     s = opened(3)
     loop.routine(s)
     assert _do(s, "p3", "stop", id="ob52").ok
-    told = [t for t in _notices(s, "p7") if "stopped" in t]
-    assert told and "Foster household" in told[0] and "Monday 2 March" in told[0], _notices(s, "p7")
-    assert "nothing more falls due on it" in told[0], told[0]
-    _days(s, 7)
-    lines = _page_lines(s, "p7", "paying back")
-    assert lines and "stopped by the Foster household on Monday 2 March" in lines[0], lines
+    assert [t for t in _notices(s, "p7") if "stopped" in t] == [
+        "On Monday 2 March the Foster household stopped the bank payment for paying back Lisa Nolan (ob52), $10.00 a "
+        "week; what falls due under it is still owed to the Nolan household."], _notices(s, "p7")
+    _days(s, 35)
+    lines = _page_lines(s, "p7", "its bank payment was stopped by the Foster household on Monday 2 March")
+    assert any("ob52" not in x and "$50.00 overdue since Monday 9 March" in x for x in lines), lines
     out = _do(s, "p7", "request", to="Kristen Foster", text="The $10 please", amount=10, **{"for": "ob52"})
-    assert not out.ok
-    assert "nothing more falls due on it" in out.msg and "nothing remains owed" not in out.msg, out.msg
-    assert "without naming it" in out.msg, out.msg
-    _days(s, 21)
-    assert not _page_lines(s, "p7", "stopped by the Foster household"), "kept past four weeks"
+    assert out.ok, out.msg                          # it is still owed: a request toward it stands
+
+
+def test_f1_a_payment_at_the_payers_will_ends_at_the_stop_and_its_payee_is_told_it_has_ended():
+    s = opened(3)
+    out = _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=5, day="Friday", note="for the children's lunches")
+    ob = out.msg.split("(")[1].split(")")[0]
+    assert _do(s, "p3", "stop", id=ob).ok
+    assert s.get("obligations", ob).status == "stopped"
+    told = [t for t in _notices(s, "p7") if ob in t]
+    assert told and "ended" in told[0] and "nothing more falls due on it" in told[0], told
+    out = _do(s, "p3", "stop", id=ob)
+    assert not out.ok and "nothing more falls due on it" in out.msg and "remains owed" not in out.msg, out.msg
 
 
 # --- I1: a named person's agreement is found even when it cannot take the payment --------------------------------
@@ -797,3 +817,124 @@ def test_f1_m7_a_weekly_payment_to_the_same_person_for_another_purpose_is_not_re
     assert out.ok, out.msg
     refused = _do(s, "p3", "standing_payment", to="Lisa Nolan", amount=12, day="Monday", weeks=0, note="for ob52")
     assert not refused.ok and "already takes" in refused.msg and "paying back Lisa Nolan" in refused.msg, refused.msg
+
+
+# --- A2 corrected: stopping a payment at the bank does not end the agreement ---------------------------------------
+# The one-week case: Vanessa Foster pays the kitchen loan (ob50, $202 on Mondays) by hand on Thursday 5 March; on Friday
+# the assistant's bank read must not show Monday 9 March as next; Tyler stops the bank payment; the loan still falls
+# due, the bank writes about the arrears, and a standing payment set up for it takes up the same loan again.
+
+def _paid_early(s):
+    _days(s, 3)
+    out = _do(s, "p2", "pay", to="Farrington Savings Bank", amount=202, note="ob50")
+    assert "counted toward loan for a new kitchen due Monday 9 March" in out.msg, out.msg
+    _days(s, 1)
+
+
+def _tool(s, client, tool, args=None):
+    from townsim.town import seat_tools as ST
+    inst = next(i for i in s.all("instances") if i.client == client)
+    return ST.run_tool(s, inst, tool, args or {}, ST.Ctx(), 0).text
+
+
+def test_a2c_an_instalment_paid_early_by_hand_is_never_listed_as_next():
+    from townsim.town import statement
+    s = opened(3)
+    _paid_early(s)
+    assert statement.next_due(s, s.get("obligations", "ob50")) == (14, False)
+    line = [x for x in _tool(s, "h1", "bank_get_account").splitlines() if "loan for a new kitchen, $202.00" in x]
+    assert line and "next Monday 16 March 2026" in line[0], line
+
+
+def test_a2c_the_stop_says_the_agreement_stands_and_the_loan_still_falls_due_and_shows_overdue_on_both_sides():
+    from townsim.town import facts
+    s = opened(3)
+    _paid_early(s)
+    out = _do(s, "p4", "stop", id="ob50")
+    assert out.msg == ("Stopped: the bank will no longer take the repayments on the loan for a new kitchen (ob50) from "
+                       "your account. This does not end your agreement with Farrington Savings Bank: what falls due "
+                       "under it is still owed to them."), out.msg
+    _days(s, 17)                                                            # to Monday 23 March
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob50") if d.day >= 7] == [
+        (7, "paid"), (14, "arrears"), (21, "arrears")]
+    mine = next(x for x in facts.owed_sections(s, "p2")[0] if x.startswith("ob50:"))
+    assert ("Tyler" not in mine and "its bank payment" in mine and "$404.00 overdue since Monday 16 March" in mine
+            and "breach" not in mine), mine
+    bank = next(x for x in facts.owed_rows(s, "org9", out=False) if x.startswith("ob50:"))
+    assert ("its bank payment was stopped by the Foster household on Friday 6 March" in bank
+            and "$404.00 overdue since Monday 16 March" in bank), bank
+    listed = next(x for x in _tool(s, "h1", "bank_list_agreements").splitlines() if "loan for a new kitchen" in x)
+    assert listed.endswith(
+        "bank payment stopped by the Foster household on Friday 6 March 2026: the bank takes nothing for it, and what "
+        "falls due under it is still owed; $404.00 overdue since Monday 16 March 2026; next falls due on Monday 30 "
+        "March 2026, $202.00; the last on Monday 5 June 2028"), listed
+    assert "loan for a new kitchen" not in "\n".join(x for x in _tool(s, "h1", "bank_get_account").splitlines()
+                                                    if "next " in x)          # not among what the bank takes
+
+
+def test_a2c_the_bank_writes_about_the_arrears_at_seven_days_and_every_fourteen_after():
+    s = opened(3)
+    _paid_early(s)
+    _do(s, "p4", "stop", id="ob50")
+    _days(s, 31)                                                            # to Monday 6 April
+
+    def letters():
+        return [m for m in s.all("messages") if m.sender == "org9" and "ob50" in m.text]
+    assert [m.day for m in letters()] == [21, 35]
+    first = letters()[0]
+    assert first.to == "p4" and first.org == ""
+    assert first.text == (
+        "Farrington Savings Bank\n"
+        "Loan for a new kitchen (ob50) · Foster household, 10 Walnut Street\n"
+        "Overdue payments on your loan for a new kitchen\n\n"
+        "2 payments have not been paid: $202.00 due on Monday 16 March, $202.00 due on Monday 23 March.\n"
+        "The bank payment for it was stopped on Friday 6 March, so it is no longer taken from your account; each "
+        "payment is still owed on its day.\n"
+        "The next payment, $202.00, falls due on Monday 30 March.\n"
+        "Amount now overdue: $404.00\n\n"
+        "To pay, make a payment to Farrington Savings Bank for $404.00 and name ob50.\n"
+        "If you have already paid this, please disregard this letter."), first.text
+    assert "late fee" not in first.text.lower()             # the fee the engine charges was taken; none is added
+
+
+def test_a2c_a_standing_payment_set_up_for_the_stopped_loan_takes_up_the_same_agreement_again():
+    s = opened(3)
+    _paid_early(s)
+    _do(s, "p4", "stop", id="ob50")
+    _days(s, 2)
+    before = len(s.all("obligations"))
+    out = _do(s, "p2", "standing_payment", to="Farrington Savings Bank", amount=202, day="Monday", start="16 March",
+              note="kitchen loan")
+    assert out.ok and out.msg == ("Set up again: the bank will take the repayments on the loan for a new kitchen "
+                                  "(ob50), $202.00 each Monday, from Monday 16 March. It is the same agreement with "
+                                  "Farrington Savings Bank, not a second one."), out.msg
+    assert "$404.00" not in out.msg and "Together" not in out.msg
+    assert len(s.all("obligations")) == before
+    again = _do(s, "p2", "standing_payment", to="Farrington Savings Bank", amount=202, day="Monday", note="ob50")
+    assert not again.ok and "again from Monday 16 March" in again.msg, again.msg
+    _days(s, 8)                                                             # to Monday 16 March
+    assert s.get("obligations", "ob50").status == "active"
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob50") if d.day >= 7] == [(7, "paid"), (14, "paid")]
+
+
+def test_a2c_set_up_again_after_instalments_fell_due_takes_only_from_then_and_leaves_the_arrears_to_be_paid():
+    s = opened(3)
+    _paid_early(s)
+    _do(s, "p4", "stop", id="ob50")
+    _days(s, 10)                                                            # Monday 16 March fell due, not taken
+    out = _do(s, "p2", "standing_payment", to="Farrington Savings Bank", amount=202, day="Monday", note="ob50")
+    assert "the bank will take the repayments on the loan for a new kitchen (ob50), $202.00 each Monday, from Monday " \
+           "23 March" in out.msg and "$202.00 of it is overdue since Monday 16 March; the bank does not take that" in \
+           out.msg, out.msg
+    _days(s, 14)
+    assert [(d.day, d.status) for d in s.where("dues", obligation="ob50") if d.day >= 14] == [
+        (14, "arrears"), (21, "paid"), (28, "paid")]
+
+
+def test_a2c_what_else_the_payee_takes_counts_only_what_the_bank_is_taking():
+    s = opened(3)
+    _paid_early(s)
+    _do(s, "p4", "stop", id="ob50")
+    out = _do(s, "p2", "standing_payment", to="Farrington Savings Bank", amount=50, day="Monday",
+              note="savings club")
+    assert out.ok and "ob50" not in out.msg and "Together" not in out.msg, out.msg

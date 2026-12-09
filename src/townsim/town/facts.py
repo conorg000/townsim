@@ -19,7 +19,7 @@ from townsim.econ.firm import Firm
 from townsim.town import firms, jobs, names, ties
 from townsim.town.acts import TIE_RANKS, accounts_of, knows, name_of_who
 from townsim.town.clock import DAYS, date_in, date_text, dow, week
-from townsim.town.obligations import (CARD, LATE_FEE_CENTS, OWED, SCHEDULED, STOPPED_SHOWN, instalment_cents, last_cents, last_instalment,
+from townsim.town.obligations import (CARD, LATE_FEE_CENTS, OWED, SCHEDULED, instalment_cents, last_cents, last_instalment,
                                       money, name_of, cents_now, next_instalment, owed_dues, pending_change, upcoming)
 from townsim.town.store import Store, id_key
 
@@ -786,9 +786,8 @@ def owed_rows(store: Store, account: str, out: bool, most: int = OWED_LINES, rea
     rows = []
     for ob in obs:
         late, since = arrears(store, ob.id)
-        recent = (not out and ob.status == "stopped" and ob.stopped_on >= 0 and _lane_b(store)       # fix 1, I7
-                  and store.day - ob.stopped_on < STOPPED_SHOWN)
-        if not late and not recent and not (ob.kind in _OWED_KINDS + ("rent",) and ob.status in SCHEDULED):
+        held = ob.status == "breached" and ob.stopped_on >= 0 and _lane_b(store)     # its payment stopped (A2 corrected)
+        if not late and not held and not (ob.kind in _OWED_KINDS + ("rent",) and ob.status in SCHEDULED):
             continue
         other = ob.payee if out else ob.payer
         party = f"to {side_of(store, ob, other)}" if out else f"from {side_of(store, ob, other)}"

@@ -296,12 +296,12 @@ def next_due(store: Store, ob) -> tuple[int, bool] | None:
         return owed[0], True
     if ob.status not in SCHEDULED:
         return None
-    done = {d.day for d in store.where("dues", obligation=ob.id) if d.day == store.day and d.status in ("paid", "void")}
-    if ob.every == 0:
+    done = {d.day for d in store.where("dues", obligation=ob.id) if d.day >= store.day and d.status in ("paid", "void")}
+    if ob.every == 0:                   # one paid early by hand is never next (wave 4, A2 corrected)
         return (ob.first, False) if ob.first >= store.day and ob.first not in done else None
     k = max(0, -(-(store.day - ob.first) // ob.every))
     day = ob.first + k * ob.every
-    if day in done:
+    while day in done:
         day += ob.every
     return (day, False) if ob.last is None or day <= ob.last else None
 

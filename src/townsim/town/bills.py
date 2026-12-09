@@ -714,9 +714,64 @@ def routine(store: Store) -> None:
             _remind(store, b, cause, first=True)
         elif b.reminders == 1 and day == b.due + SECOND:
             _remind(store, b, cause, first=False)
+    arrears_letters(store, cause)
 
 
 PAID_ALREADY = "If you have already paid this, please disregard this reminder."     # the line billers end with
+
+ARREARS_FIRST, ARREARS_EVERY = 7, 14     # days overdue before an owed organisation's arrears letter, and between them
+ARREARS_KINDS = ("loan", "rent", "agreement")
+ARREARS_SHOWN = 3                        # the overdue instalments a letter lists, the oldest first
+
+
+def arrears_letters(store: Store, cause: str) -> None:
+    """An organisation owed under an agreement (the bank for a loan, the agent for rent) writes to the one who owes it
+    when an instalment has been overdue 7 days and every 14 days after while anything is (wave 4, A2 corrected), from
+    its records, as its reminders are written; it charges nothing the engine does not already charge."""
+    for ob in store.all("obligations"):
+        if ob.kind not in ARREARS_KINDS or ob.penalty or not store.has("orgs", ob.payee):
+            continue
+        late = sorted(obligations.owed_dues(store, ob.id), key=lambda d: d.day)
+        age = store.day - late[0].day if late else -1
+        if age >= ARREARS_FIRST and (age - ARREARS_FIRST) % ARREARS_EVERY == 0:
+            _arrears_letter(store, ob, late, cause)
+
+
+def _arrears_letter(store: Store, ob, late: list, cause: str) -> None:
+    from townsim.town.statement import memo as shown
+    what = shown(ob.memo)
+    who = obligations.name_of(store, ob.payer)
+    street = _street(store, ob.payer)
+    lines = [_org_name(store, ob.payee), f"{what[:1].upper()}{what[1:]} ({ob.id}) · {who}" + (f", {street}" if street else ""),
+             f"Overdue payments on your {what}", ""]
+    owed = sum(d.cents - d.paid for d in late)
+    listed = [f"{money(d.cents - d.paid)} due on {date_text(d.day)}" for d in late[-ARREARS_SHOWN:]]
+    earlier = len(late) - len(listed)
+    if len(late) == 1:
+        lines.append(f"The payment of {listed[0].replace(' due on ', ', due on ')}, has not been paid.")
+    else:
+        lines.append(f"{len(late)} payments have not been paid: " + (f"{earlier} earlier, then " if earlier else "")
+                     + ", ".join(listed) + ".")
+    fees = [o for o in store.where("obligations", payer=ob.payer) if o.penalty and o.payee == ob.payee
+            and o.memo.startswith(f"{obligations.FEE_ON}{ob.memo} due ")]
+    fee = sum(d.cents - d.paid for o in fees for d in obligations.owed_dues(store, o.id))
+    if fee:
+        lines.append(f"Late fees of {money(fee)} added to them are also owed." if len(fees) > 1 else
+                     f"A late fee of {money(fee)} added to it is also owed.")
+    if ob.status == "breached" and ob.stopped_on >= 0:
+        lines.append(f"The bank payment for it was stopped on {date_text(ob.stopped_on)}, so it is no longer taken "
+                     f"from your account; each payment is still owed on its day.")
+    nxt = obligations.next_instalment(store, ob)
+    if nxt is not None and ob.status in obligations.SCHEDULED:
+        lines.append(f"The next payment, {money(obligations.left_on(store, ob, nxt))}, falls due on {date_text(nxt)}.")
+    lines += [f"Amount now overdue: {money(owed)}" + (f", and the late {'fees' if len(fees) > 1 else 'fee'}" if fee else ""),
+              "", f"To pay, make a payment to {_org_name(store, ob.payee)} for {money(owed)} and name {ob.id}.",
+              PAID_ALREADY.replace("reminder", "letter")]
+    to = holder(store, ob.payer)
+    if not to:
+        return
+    org = ob.payer if _business(store, ob.payer) else ""
+    store.add("messages", Message(store.new_id("msg", cause), store.day, ob.payee, to, "\n".join(lines), org=org), cause)
 
 
 def _remind(store: Store, b: Bill, cause: str, first: bool) -> None:

@@ -179,6 +179,7 @@ class Obligation:
     cannot_stop: str = ""      # why its payer may not stop it: "living", "energy", "work" (`obligations.UNSTOPPABLE`)
     party: str = ""            # an agreement: the person who agreed to what `made_by` proposed
     since: int | None = None   # the day it began, when that was before `first` (one set up with the place)
+    resumes_on: int = -1       # its payment stopped and set up again: the day the bank takes it again from, or -1
 
 
 @dataclass

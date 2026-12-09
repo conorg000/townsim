@@ -573,10 +573,12 @@ def test_b5_stopping_the_rent_says_it_is_stopped_and_no_longer_taken_and_judges_
     ob, p = _rent(s)
     out = apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0)
     assert out.ok
-    assert out.msg == f"Stopped: {memo(ob.memo)} to {name_of(s, ob.payee)}; it is no longer taken from your account."
+    assert out.msg == (f"Stopped: the bank will no longer take the rent ({ob.id}) from your account. This does not end "
+                       f"your agreement with {name_of(s, ob.payee)}: what falls due under it is still owed to "
+                       f"them.")                                          # wave 4, A2 corrected: a bank's own words
     assert s.get("obligations", ob.id).status == "breached"                    # what it is, the books still keep
     again = apply_act(s, Act(p, p, "stop", {"id": ob.id}), 0)
-    assert not again.ok and "breach" not in again.msg and "was stopped by you on" in again.msg, again.msg
+    assert not again.ok and "breach" not in again.msg and "you stopped the bank payment for" in again.msg, again.msg
 
 
 def test_b5_asking_to_end_the_rent_is_refused_without_a_judgment_and_the_assistants_list_has_none():
