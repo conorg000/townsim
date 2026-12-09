@@ -347,7 +347,9 @@ def test_past_rows_are_dated_in_order_and_before_day_0(seed):
     pr = product.launched(s)
     assert pr.launched == d.launch and s.where("records", kind="launch")[0].day == d.launch
     events = [n for n in s.all("notices") if n.day < 0 and n.seen and n.text.endswith("sends the bill by letter.")]
-    assert s.all("notices") == events and not s.all("told")            # no notice but the one-offs' events of the
+    # a short opening Monday delivery is told to its shop on day 0 (wave 4, D5)
+    told = [n for n in s.all("notices") if not (n.day == 0 and "baskets ordered for" in n.text)]
+    assert told == events and not s.all("told")                        # no notice but the one-offs' events of the
     assert all(any(bills.event_line(s, sv) in n.text and n.day == sv.day for sv in s.all("services"))
                for n in events)                                        # past, on record (wave 2, B F2); nobody told
     firm = product.firm(s)
