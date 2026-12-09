@@ -250,6 +250,21 @@ def _order(store: Store, row: FirmRow) -> tuple[str, int, int] | None:
     return row.last_supplier, row.last_units, unit_price(store, row.id, row.last_supplier)
 
 
+def deliver_opening(store: Store, cause: str) -> None:
+    """With lane B, on day 0: the town is made with each shop's delivery of the opening Monday already on its shelf and
+    nothing paid for it (`gen`: its first week's order stocked, its week marked delivered). That stock is taken back
+    off the shelf and the week's delivery made now as any Monday's is (`deliver`): filled by the supplier's own rule
+    and paid to it (wave 4, D5). Made here, not left to the day's routine, so the shelf is never bare."""
+    now = clock.week(store.day)
+    for row in store.all("firms"):
+        if row.delivered_week != now or row.delivered:
+            continue
+        kept = [(u, w) for u, w in zip(row.stock_units, row.stock_weeks) if w != now]
+        store.set("firms", row.id, cause, delivered_week=now - 1, stock_units=[u for u, _ in kept],
+                  stock_weeks=[w for _, w in kept])
+    deliver(store)
+
+
 def deliver(store: Store) -> None:
     """Monday, once a week: each shop gets the order placed since last Monday at the price it
     was placed at, or last week's again at today's price, as far as the supplier fills it

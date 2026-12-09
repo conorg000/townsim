@@ -234,7 +234,9 @@ def test_b2_a_reminder_is_shown_in_full_with_its_fee():
     assert f"Reminder: bill {b.ref}" in page and "A late fee of $15.00 has been added." in page
 
 
-def test_b2_anyone_of_the_household_can_go_through_the_unpaid_bills_and_see_each_with_its_reference():
+def test_b2_the_read_of_the_unpaid_bills_still_shows_each_with_its_reference_though_no_menu_offers_it():
+    # wave 4, D1: the read is on nobody's menu (a reminder shows a bill in full, a page lists them by habit); the op
+    # itself still works when written
     from townsim.town import acts
     from townsim.town.acts import Act, apply_act
     s = opened(3)
@@ -243,7 +245,7 @@ def test_b2_anyone_of_the_household_can_go_through_the_unpaid_bills_and_see_each
         for p in h.members:
             if s.get("people", p).age < 18:
                 continue
-            assert '"unpaid bills"' in "\n".join(acts.forms(s, p))
+            assert '"unpaid bills"' not in "\n".join(acts.forms(s, p))
             out = apply_act(s, Act(p, p, "read", {"what": "unpaid bills"}), 0)
             assert out.ok, out.msg
             for b in mine:
@@ -300,7 +302,10 @@ def test_b3_handed_over_no_adult_itemises_unpaid_bills_and_the_assistant_section
         assert not any(x.ref in _you_owe(s, p) for x in unpaid), p
         page = _page(s, p)
         n = len(unpaid)
-        assert f"{n} bill{'' if n == 1 else 's'} unpaid on file; your assistant has the household's letters." in page
+        counted = f"{n} bill{'' if n == 1 else 's'} unpaid on file; your assistant has the household's letters."
+        assert (counted in page) == (p == bills.holder(s, "h1")), p      # the bills adult only (wave 4, D2)
+        if "WRENFOLD ASSISTANT" not in page:
+            continue
         section = page.split("WRENFOLD ASSISTANT")[1].split("\n\n")[0]
         assert "should pay" not in section and "you pay" not in section.lower()
     late = _bill(s, "h1", due_in=-7)
@@ -645,6 +650,14 @@ def test_c1_slack_savings_and_the_card_level_are_what_the_ruling_says():
             if b.share:
                 savers += 1
                 assert 0.03 <= b.share <= 0.20
+            most = int(b.base * 1.6) // 100 * 100           # wave 4, D6: the card never above 1.6 times base,
+            sv = min(int(b.income * b.share), b.room - b.slack - b.base) // 500 * 500
+            sv = sv if sv >= 1000 else 0                                    # the saving as drawn,
+            drawn_card = max(round(b.base * 0.6), (b.room - b.slack - sv) // 100 * 100)     # and the card it leaves
+            if drawn_card > most >= round(b.base * 0.6):                    # the rest of the room saved
+                assert b.card == most and b.savings == max(0, b.room - b.slack - most) // 500 * 500 \
+                    or b.savings == 0 and b.room - b.slack - most < 1000, (seed, h.id, b)
+                continue
             assert b.savings == 0 or (b.savings % 500 == 0 and 1000 <= b.savings <= b.income * b.share
                                       and b.savings <= b.room - b.slack - b.base), (seed, h.id, b)
             assert b.card == max(round(b.base * 0.6), (b.room - b.slack - b.savings) // 100 * 100), (seed, h.id, b)
@@ -655,10 +668,12 @@ def test_c1_slack_savings_and_the_card_level_are_what_the_ruling_says():
 
 
 def test_c1_the_card_level_follows_the_room_above_the_base_for_a_household_that_earns_well():
+    # wave 4, D6: up to 1.6 times base; a household that earns well puts by the rest of its room, whatever it drew
     from townsim.town import desks
     s = town(3)
     foster = desks.budget(s, "h1")
-    assert foster.card > 2 * foster.base and foster.savings <= 0.20 * foster.income
+    assert foster.card == int(foster.base * 1.6) // 100 * 100 and foster.share == 0.0
+    assert foster.savings == (foster.room - foster.slack - foster.card) // 500 * 500 > 0.20 * foster.income
 
 
 def test_c1_a_person_may_set_the_card_from_nine_tenths_of_the_lower_of_base_and_level_to_eleven_tenths_of_the_level():

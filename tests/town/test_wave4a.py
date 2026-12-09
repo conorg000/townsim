@@ -141,23 +141,27 @@ def test_a2_corrected_what_falls_due_after_the_stop_is_never_taken_by_itself():
 
 # --- A3: a request tied to an agreement cannot ask more than is owed on it -------------------------------------------
 
+# Seed 3: the Nolan household's $24 fee. It was ob58 in the one-week run; re-pinned in wave 4, D6, where the Fosters (h1)
+# and the Meyers (h4) put by what their card would not spend, so two more savings agreements (ob54, ob56) come first.
+FEE = "ob60"
+
 def test_a3_a_request_tied_to_a_fee_cannot_ask_more_than_is_owed_on_it_and_is_told_how_to_ask_untied():
-    """Seed 3, rq58: Tara Meyer asked Lisa Nolan for $300 against the Nolan household's $24 fee (ob58 at the opening).
+    """Seed 3, rq58: Tara Meyer asked Lisa Nolan for $300 against the Nolan household's $24 fee (FEE at the opening).
     The refusal names the sum owed on it and how to ask for money that is not toward it."""
     s = opened(3)
     out = _do(s, "p10", "request", to="Lisa Nolan", text="Please settle the $300 owing.", amount=300,
-              **{"for": "ob58"})
+              **{"for": FEE})
     assert not out.ok
-    assert "$24.00" in out.msg and "ob58" in out.msg and "at most" in out.msg, out.msg
+    assert "$24.00" in out.msg and FEE in out.msg and "at most" in out.msg, out.msg
     assert "without naming it" in out.msg, out.msg
-    ok = _do(s, "p10", "request", to="Lisa Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
+    ok = _do(s, "p10", "request", to="Lisa Nolan", text="Please pay the fee.", amount=24, **{"for": FEE})
     assert ok.ok, ok.msg
 
 
 def test_a3_the_payers_view_of_a_request_names_what_it_is_toward_and_the_account_it_would_be_paid_from():
     from townsim.town import views
     s = opened(3)
-    out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
+    out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": FEE})
     assert out.ok, out.msg
     page = "\n".join(m["content"] for m in views.view(s, "p8")[0])
     assert re.search(r"They ask you for \$24\.00 toward Wrenfold Assistant subscription \(\w+\), paid from the Nolan "
@@ -166,10 +170,10 @@ def test_a3_the_payers_view_of_a_request_names_what_it_is_toward_and_the_account
 
 def test_a3_accepting_pays_no_more_than_is_owed_on_it_then():
     s = opened(3)
-    out = _do(s, "p10", "request", to="Lisa Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
+    out = _do(s, "p10", "request", to="Lisa Nolan", text="Please pay the fee.", amount=24, **{"for": FEE})
     rq = out.msg.split("(")[1].split(")")[0]
     _days(s, 7)                                                 # within the week of the fee (fix 1, I4)
-    s.set("dues", obligations.ensure_due(s, "ob58", 12, "routine:test").id, "routine:test", paid=1000)
+    s.set("dues", obligations.ensure_due(s, FEE, 12, "routine:test").id, "routine:test", paid=1000)
     before = s.balance("h3")
     got = _do(s, "p7", "answer", request=rq, answer="accept")
     assert got.ok, got.msg
@@ -207,7 +211,7 @@ def test_a4_a_fee_paid_by_hand_is_a_fee_received_on_every_page_that_counts_them(
     pr = product.launched(s)
     sub = s.get("subscriptions", "sub5")
     before = product.fees_received(s, pr)
-    out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": "ob58"})
+    out = _do(s, "p10", "request", to="Jason Nolan", text="Please pay the fee.", amount=24, **{"for": FEE})
     rq = out.msg.split("(")[1].split(")")[0]
     _days(s, 7)                                                 # within the week of the fee (fix 1, I4)
     assert _do(s, "p8", "answer", request=rq, answer="accept").ok
@@ -595,7 +599,7 @@ def test_f1_i1_the_payers_own_name_in_a_note_names_nothing():
 
 def test_f1_i4_a_request_accepted_after_its_fee_was_collected_pays_nothing():
     s = opened(3)
-    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": "ob58"})
+    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": FEE})
     rq = out.msg.split("(")[1].split(")")[0]
     _days(s, 13)                                                    # the 14 March fee is taken by the bank
     before = s.balance("h3")
@@ -603,12 +607,12 @@ def test_f1_i4_a_request_accepted_after_its_fee_was_collected_pays_nothing():
     assert got.ok, got.msg
     assert s.balance("h3") == before, got.msg
     assert "Nothing is owed on" in got.msg and "still owed" not in got.msg, got.msg
-    assert not any(d.paid for d in s.where("dues", obligation="ob58") if d.day > 13)
+    assert not any(d.paid for d in s.where("dues", obligation=FEE) if d.day > 13)
 
 
 def test_f1_i4_a_request_accepted_within_the_week_of_its_fee_pays_it_and_does_not_say_still_owed():
     s = opened(3)
-    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": "ob58"})
+    out = _do(s, "p10", "request", to="Lisa Nolan", text="The fee please.", amount=24, **{"for": FEE})
     rq = out.msg.split("(")[1].split(")")[0]
     _days(s, 7)                                                     # Monday 9 March: the fee falls due Saturday
     before = s.balance("h3")

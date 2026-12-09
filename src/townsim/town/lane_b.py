@@ -41,6 +41,9 @@ nothing."""
     store.open_account(oid, cause)
     store.add("orgs", Org(oid, f"{area} Trade Services".strip(), KIND, outside=True), cause)
     from townsim.town import desks, web
+    if store.day == 0:                          # the opening Monday's delivery comes, and is paid, as any (wave 4, D5)
+        from townsim.town import firms
+        firms.deliver_opening(store, cause)
     web.install(store, cause)
     desks.install(store, cause)
     from townsim.town import bills

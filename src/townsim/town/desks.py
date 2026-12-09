@@ -285,6 +285,7 @@ SAVING_ROUND = 500                   # rounded down to $5,
 SAVING_LEAST = 1000                  # and nothing under $10 a week
 SLACK_SHARE = (0.02, 0.08)           # what is left in the main account each week, a drawn share of income
 CARD_FLOOR = 0.60                    # a card level is never set below this share of the per-person base
+CARD_MOST = 1.6                      # wave 4, D6: nor above this times it; what the room leaves above that is saved
 
 
 class Budget(NamedTuple):
@@ -336,6 +337,11 @@ def budget(store: Store, household: str, coming: tuple = ()) -> Budget:
     savings = savings if savings >= SAVING_LEAST else 0
     floor = round(base * CARD_FLOOR)
     card = max(floor, (room - slack - savings) // 100 * 100)
+    most = int(base * CARD_MOST) // 100 * 100
+    if card > most >= floor:            # a household that earns well saves what its card would not spend (D6)
+        card = most
+        savings = (room - slack - card) // SAVING_ROUND * SAVING_ROUND
+        savings = savings if savings >= SAVING_LEAST else 0
     return Budget(income, agreements, regular, food, one_offs, room, base, slack, share, savings, card,
                   max(0, card - room))
 
